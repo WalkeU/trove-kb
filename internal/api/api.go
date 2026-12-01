@@ -176,6 +176,14 @@ type Settings struct {
 	// MaxFiles is the most files one proposal may change (1 to 500). 0 in a
 	// request keeps the current value.
 	MaxFiles int `json:"max_files"`
+	// RequireApproval: true (the default) keeps every proposal pending
+	// until the owner approves it; false applies a proposal as soon as it
+	// passes validation on submit. Omitted in a request keeps the current
+	// value; always set in a response.
+	RequireApproval *bool `json:"require_approval,omitempty"`
+	// DiffView is the diff style the review page opens with: "unified" or
+	// "split". Empty in a request keeps the current value.
+	DiffView string `json:"diff_view,omitempty"`
 	// Warnings (response only) lists conflicts between the new values and
 	// the existing KB or the open proposals. They do not block saving.
 	Warnings []string `json:"warnings,omitempty"`

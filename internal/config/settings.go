@@ -21,7 +21,24 @@ type Settings struct {
 	// MaxFiles is the most files one proposal may change. 0 keeps the
 	// value of limits.max_files from the config file.
 	MaxFiles int `json:"max_files,omitempty"`
+	// RequireApproval: nil or true means every proposal waits for the
+	// owner's approval; false applies a proposal as soon as it passes
+	// validation on submit.
+	RequireApproval *bool `json:"require_approval,omitempty"`
+	// DiffView is the diff style the review page opens with: "unified"
+	// (also when empty) or "split".
+	DiffView string `json:"diff_view,omitempty"`
 }
+
+// Diff view styles of the review page.
+const (
+	DiffUnified = "unified"
+	DiffSplit   = "split"
+)
+
+// ValidDiffView reports whether v is a known diff style ("" counts as the
+// default).
+func ValidDiffView(v string) bool { return v == "" || v == DiffUnified || v == DiffSplit }
 
 // MaxFilesCeiling is the highest max_files the owner can set at runtime.
 const MaxFilesCeiling = 500
@@ -46,6 +63,9 @@ func LoadSettings(dataDir string) (*Settings, error) {
 	}
 	if s.MaxFiles < 0 || s.MaxFiles > MaxFilesCeiling {
 		return nil, fmt.Errorf("%s: max_files must be between 1 and %d", SettingsFile, MaxFilesCeiling)
+	}
+	if !ValidDiffView(s.DiffView) {
+		return nil, fmt.Errorf("%s: diff_view must be %q or %q", SettingsFile, DiffUnified, DiffSplit)
 	}
 	return &s, nil
 }
@@ -103,4 +123,16 @@ func (l Limits) WithSettings(s *Settings) Limits {
 		l.MaxFiles = s.MaxFiles
 	}
 	return l
+}
+
+// Approval reports whether proposals need the owner's approval (the
+// default when s is nil or the field is unset).
+func (s *Settings) Approval() bool { return s == nil || s.RequireApproval == nil || *s.RequireApproval }
+
+// Diff returns the default diff style of the review page.
+func (s *Settings) Diff() string {
+	if s == nil || s.DiffView == "" {
+		return DiffUnified
+	}
+	return s.DiffView
 }
