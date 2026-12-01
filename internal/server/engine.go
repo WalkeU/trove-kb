@@ -91,6 +91,8 @@ type Engine struct {
 	now          func() time.Time
 	afterCommit  func() error
 	instructions string
+	autoApprove  bool   // proposals are applied on submit (guarded by mu)
+	diffView     string // default diff style of the review page (guarded by mu)
 
 	draftRev map[string]uint64  // bumped on every server-side draft write
 	sec      *audit.SecurityLog // rate-limited log of refused attempts
@@ -126,7 +128,8 @@ func Open(cfg config.Config, opts Options) (*Engine, error) {
 	}
 	e := &Engine{cfg: cfg, lock: lock, now: opts.Now, afterCommit: opts.AfterCommit,
 		treeCache: map[string]map[string]gitrepo.Entry{}, draftRev: map[string]uint64{},
-		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), checked: map[string]bool{}}
+		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), checked: map[string]bool{},
+		autoApprove: !st.Approval(), diffView: st.Diff()}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -823,9 +826,26 @@ func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Su
 	}
 	e.checked[p.Digest] = true
 	e.logEvent(a, "submit", id, "ok", fmt.Sprintf("digest=%s files=%d warnings=%d", p.Digest, len(p.Changes), len(p.Warnings)))
+	if e.autoApprove {
+		digest := p.Digest
+		e.mu.Unlock()
+		// The same checks and the same commit path as a manual approval.
+		// A refusal (for example a stale proposal) leaves it pending for
+		// the owner; the submit itself still succeeded.
+		_, aerr := e.Approve(AutoApprover, id, digest)
+		e.mu.Lock()
+		if aerr != nil {
+			e.logEvent(AutoApprover, "auto-approve", id, "failed", safe.Line(aerr.Error(), 300))
+		}
+	}
 	head, _ := e.repo.Head(ctx)
 	return e.summary(ctx, p, head, a)
 }
+
+// AutoApprover is the actor that applies proposals when the owner turned
+// off required approval. It exists only inside the engine: no token maps
+// to it.
+var AutoApprover = auth.Actor{Name: "auto-approve", Role: auth.RoleApprover}
 
 // Abort withdraws an agent's own draft or pending proposal.
 func (e *Engine) Abort(a auth.Actor, id string) (api.Summary, error) {
