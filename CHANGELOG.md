@@ -1,6 +1,7 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-01 release v0.2.0
 - 2026-12-01 - Added two owner settings: approval of proposals can be turned off (valid proposals are then applied on submit by the audited auto-approve actor, stale ones stay pending) and the default diff view of the review page (unified or split)
 - 2026-11-10 release v0.1.11
 - 2026-11-09 - Approvals: a change tree of added, modified and deleted files beside every file's diff as a card (line numbers, changed spans highlighted, unified or split view, whole file inline); approving needs every file marked viewed
