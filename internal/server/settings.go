@@ -29,8 +29,12 @@ func (e *Engine) Settings() api.Settings {
 		AllowedDirs:       append([]string(nil), e.cfg.Validation.AllowedDirs...),
 		AllowedExtensions: append([]string(nil), e.cfg.Validation.AllowedExtensions...),
 		MaxFiles:          e.limitFiles(),
+		RequireApproval:   boolPtr(!e.autoApprove),
+		DiffView:          e.diffView,
 	}
 }
+
+func boolPtr(b bool) *bool { return &b }
 
 func cleanList(in []string, trimSlash bool) []string {
 	var out []string
@@ -74,8 +78,19 @@ func (e *Engine) UpdateSettings(a auth.Actor, req api.Settings, dryRun bool) (ap
 	if maxFiles < 1 || maxFiles > config.MaxFilesCeiling {
 		return api.Settings{}, newErr(KindInvalid, "max files must be between 1 and %d", config.MaxFilesCeiling)
 	}
+	diffView := strings.TrimSpace(req.DiffView)
+	if !config.ValidDiffView(diffView) {
+		return api.Settings{}, newErr(KindInvalid, "diff view must be %q or %q", config.DiffUnified, config.DiffSplit)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if diffView == "" {
+		diffView = e.diffView
+	}
+	approval := !e.autoApprove
+	if req.RequireApproval != nil {
+		approval = *req.RequireApproval
+	}
 	cand := e.cfg.Validation
 	cand.AllowedDirs, cand.AllowedExtensions = dirs, exts
 	lim := e.cfg.Limits
@@ -85,23 +100,31 @@ func (e *Engine) UpdateSettings(a auth.Actor, req api.Settings, dryRun bool) (ap
 		return api.Settings{}, newErr(KindInvalid, "%s", safe.Line(err.Error(), 300))
 	}
 	warnings := e.settingsWarnings(dirs, exts, maxFiles)
-	if dryRun {
-		return api.Settings{AllowedDirs: dirs, AllowedExtensions: exts, MaxFiles: maxFiles, Warnings: warnings}, nil
+	if !approval && !e.autoApprove {
+		warnings = append(warnings, "Approval is turned off: every proposal that passes validation is applied to the knowledge base on submit, without your review. Proposals already pending still wait for you.")
 	}
-	detail := fmt.Sprintf("dirs=%s exts=%s max_files=%d (was dirs=%s exts=%s max_files=%d)",
-		strings.Join(dirs, ","), strings.Join(exts, ","), maxFiles,
-		strings.Join(e.cfg.Validation.AllowedDirs, ","), strings.Join(e.cfg.Validation.AllowedExtensions, ","), e.limitFiles())
+	res := api.Settings{AllowedDirs: dirs, AllowedExtensions: exts, MaxFiles: maxFiles,
+		RequireApproval: boolPtr(approval), DiffView: diffView, Warnings: warnings}
+	if dryRun {
+		return res, nil
+	}
+	detail := fmt.Sprintf("dirs=%s exts=%s max_files=%d require_approval=%t diff_view=%s (was dirs=%s exts=%s max_files=%d require_approval=%t diff_view=%s)",
+		strings.Join(dirs, ","), strings.Join(exts, ","), maxFiles, approval, diffView,
+		strings.Join(e.cfg.Validation.AllowedDirs, ","), strings.Join(e.cfg.Validation.AllowedExtensions, ","), e.limitFiles(), !e.autoApprove, e.diffView)
 	if err := e.mustLog(a, "settings", "", "ok", safe.Line(detail, 900)); err != nil {
 		return api.Settings{}, newErr(KindInternal, "audit log: %v", err)
 	}
-	if err := config.SaveSettings(e.cfg.DataDir, config.Settings{AllowedDirs: dirs, AllowedExtensions: exts, MaxFiles: maxFiles}); err != nil {
+	if err := config.SaveSettings(e.cfg.DataDir, config.Settings{AllowedDirs: dirs, AllowedExtensions: exts, MaxFiles: maxFiles,
+		RequireApproval: boolPtr(approval), DiffView: diffView}); err != nil {
 		e.logEvent(a, "settings", "", "failed", safe.Line(err.Error(), 300))
 		return api.Settings{}, newErr(KindInternal, "saving settings: %v", err)
 	}
 	e.cfg.Validation = cand
 	e.rules.Store(rs)
 	e.maxFiles.Store(int64(maxFiles))
-	return api.Settings{AllowedDirs: dirs, AllowedExtensions: exts, MaxFiles: maxFiles, Warnings: warnings}, nil
+	e.autoApprove = !approval
+	e.diffView = diffView
+	return res, nil
 }
 
 const maxSettingsWarnings = 20
