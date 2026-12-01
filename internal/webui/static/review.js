@@ -212,8 +212,18 @@ function rowsFor(f, whole) {
 }
 
 // Diff style shared by every card and kept while the page is open, so the
-// next proposal opens the way the owner left the last one.
+// next proposal opens the way the owner left the last one. It starts from
+// the default set in the settings (setDiffDefault).
 let diffStyle = "unified";
+let diffDefault = "unified";
+
+// setDiffDefault applies the default diff style from the settings. A style
+// the owner picked on a review page in this session is kept.
+export function setDiffDefault(v) {
+  if (v !== "unified" && v !== "split") return;
+  if (diffStyle === diffDefault) diffStyle = v;
+  diffDefault = v;
+}
 
 // renderChanges draws the change tree and every changed file as a card.
 // opts.onViewed(n, total) reports how many files were marked viewed.
