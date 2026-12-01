@@ -4,7 +4,7 @@
 
 import { parse, filterPaths, parseChangelog } from "./md.js";
 import { el, appendText, renderBlocks, readHref } from "./render.js";
-import { renderChanges } from "./review.js";
+import { renderChanges, setDiffDefault } from "./review.js";
 import { summarize } from "./changes.js";
 
 const API = "../v1/";
@@ -130,6 +130,9 @@ async function enterApp() {
   $("nav-settings").hidden = status.role !== "approver";
   $("nav-history").hidden = status.role !== "approver";
   setPending(status.pending);
+  if (status.role === "approver") {
+    try { setDiffDefault((await api("GET", "settings")).diff_view); } catch { /* the unified default stays */ }
+  }
   loadAbout();
   touch();
   await loadTree();
@@ -454,6 +457,20 @@ async function showSettings(seq, notice) {
   max.step = "1";
   max.value = String(cur.max_files);
   field("Max files per proposal (1 to 500)", "Larger proposals are refused when an agent submits them.", max);
+  const select = (options, value) => {
+    const sel = el("select");
+    for (const [v, text] of options) {
+      const o = el("option", null, text);
+      o.value = v;
+      sel.appendChild(o);
+    }
+    sel.value = value;
+    return sel;
+  };
+  const approval = field("Approval of changes", "When not required, every proposal that passes validation (paths, extensions, size, frontmatter, secret scan) is applied on submit, without your review. Proposals already pending still wait for you.",
+    select([["required", "Required: every proposal waits for my approval"], ["auto", "Not required: valid proposals are applied on submit"]], cur.require_approval === false ? "auto" : "required"));
+  const diffView = field("Default diff view", "How changes open on the review page. You can still switch on each review.",
+    select([["unified", "Unified"], ["split", "Split (side by side)"]], cur.diff_view || "unified"));
 
   const message = el("div");
   if (notice) message.appendChild(el("div", "banner ok", notice));
@@ -465,11 +482,15 @@ async function showSettings(seq, notice) {
   box.appendChild(message);
   renameSection(box, message);
 
-  const body = () => ({ allowed_dirs: lines(dirs.value), allowed_extensions: lines(exts.value), max_files: Number(max.value) });
+  const body = () => ({ allowed_dirs: lines(dirs.value), allowed_extensions: lines(exts.value), max_files: Number(max.value),
+    require_approval: approval.value === "required", diff_view: diffView.value });
   const show = (res) => {
     dirs.value = res.allowed_dirs.join("\n");
     exts.value = res.allowed_extensions.join("\n");
     max.value = String(res.max_files);
+    approval.value = res.require_approval === false ? "auto" : "required";
+    diffView.value = res.diff_view || "unified";
+    setDiffDefault(res.diff_view);
   };
   const doSave = async () => {
     save.disabled = true;
@@ -493,7 +514,7 @@ async function showSettings(seq, notice) {
       const check = await api("PUT", "settings?dry_run=1", body());
       if (!check.warnings || check.warnings.length === 0) { save.disabled = false; await doSave(); return; }
       const warn = el("div", "banner warn");
-      warn.appendChild(el("strong", null, "This change conflicts with existing content:"));
+      warn.appendChild(el("strong", null, "Check before saving:"));
       const ul = el("ul");
       for (const w of check.warnings) ul.appendChild(el("li", null, w));
       warn.appendChild(ul);

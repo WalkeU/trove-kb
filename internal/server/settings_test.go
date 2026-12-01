@@ -42,6 +42,8 @@ func TestSettingsUpdate(t *testing.T) {
 	}
 	got.Warnings = nil // conflicts are checked in TestSettingsWarnings
 	want.MaxFiles = 50 // the default limit
+	want.RequireApproval = boolPtr(true)
+	want.DiffView = "unified"
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(ev.e.Settings(), want) {
 		t.Fatalf("settings = %+v / %+v, want %+v", got, ev.e.Settings(), want)
 	}
@@ -213,5 +215,92 @@ func TestRenameFolder(t *testing.T) {
 	}
 	if _, ok := ev.readHead("Notes2/beta.md"); !ok {
 		t.Error("case-only rename did not move files")
+	}
+}
+
+func TestSettingsApprovalAndDiffView(t *testing.T) {
+	ev := newEnv(t, nil, defaultFiles())
+	cur := ev.e.Settings()
+	if cur.RequireApproval == nil || !*cur.RequireApproval || cur.DiffView != "unified" {
+		t.Fatalf("defaults: require_approval=%v diff_view=%q", cur.RequireApproval, cur.DiffView)
+	}
+	base := func() api.Settings {
+		return api.Settings{AllowedDirs: cur.AllowedDirs, AllowedExtensions: cur.AllowedExtensions}
+	}
+
+	// An unknown diff view is refused.
+	bad := base()
+	bad.DiffView = "sideways"
+	_, err := ev.e.UpdateSettings(owner, bad, false)
+	wantKind(t, err, KindInvalid)
+
+	// With approval on, a submit stays pending.
+	manual := ev.propose(agent1, "manual", put("notes/manual.md", md("m", "x")))
+	if ev.state(manual.ID) != store.StatePending {
+		t.Fatalf("state = %s, want pending", ev.state(manual.ID))
+	}
+
+	// Turning approval off warns in the dry run and persists.
+	req := base()
+	req.RequireApproval = boolPtr(false)
+	req.DiffView = "split"
+	res, err := ev.e.UpdateSettings(owner, req, true)
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "Approval is turned off") {
+		t.Fatalf("dry run: %+v %v", res, err)
+	}
+	if *ev.e.Settings().RequireApproval != true {
+		t.Fatal("dry run changed the approval setting")
+	}
+	if _, err := ev.e.UpdateSettings(owner, req, false); err != nil {
+		t.Fatal(err)
+	}
+	ev.reopen()
+	got := ev.e.Settings()
+	if *got.RequireApproval || got.DiffView != "split" {
+		t.Fatalf("after restart: require_approval=%v diff_view=%q", *got.RequireApproval, got.DiffView)
+	}
+	// Omitted fields keep their values.
+	if _, err := ev.e.UpdateSettings(owner, base(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := ev.e.Settings(); *got.RequireApproval || got.DiffView != "split" {
+		t.Fatalf("omitted fields changed: %+v", got)
+	}
+
+	// Without approval a valid submit is applied at once, by the auto approver.
+	commits := ev.commits()
+	s := ev.propose(agent1, "auto", put("notes/auto.md", md("a", "auto body")))
+	if ev.state(s.ID) != store.StateApplied {
+		t.Fatalf("state = %s, want applied", ev.state(s.ID))
+	}
+	if ev.commits() != commits+1 {
+		t.Fatalf("commits = %d, want %d", ev.commits(), commits+1)
+	}
+	if body, ok := ev.readHead("notes/auto.md"); !ok || !strings.Contains(body, "auto body") {
+		t.Fatalf("auto-applied file missing: %q %v", body, ok)
+	}
+	// The proposal that was pending before still waits for the owner.
+	if ev.state(manual.ID) != store.StatePending {
+		t.Fatalf("earlier proposal state = %s, want pending", ev.state(manual.ID))
+	}
+
+	// Validation still applies: an invalid submit is refused, nothing is committed.
+	commits = ev.commits()
+	d, _ := ev.e.Begin(agent1, api.BeginReq{Topic: "bad"})
+	_, err = ev.e.Submit(agent1, d.ID, []store.Change{put("notes/x.exe", "x")})
+	wantKind(t, err, KindInvalid)
+	if ev.commits() != commits {
+		t.Fatal("an invalid submit was committed")
+	}
+
+	// A stale proposal is not applied: it stays pending for the owner.
+	d1, _ := ev.e.Begin(agent1, api.BeginReq{Topic: "first"})
+	ev.propose(agent2, "second", put("notes/alpha.md", md("alpha", "changed by agent2")))
+	s1, err := ev.e.Submit(agent1, d1.ID, []store.Change{put("notes/alpha.md", md("alpha", "changed by agent1"))})
+	if err != nil {
+		t.Fatalf("submit of a stale proposal must still succeed: %v", err)
+	}
+	if ev.state(s1.ID) != store.StatePending {
+		t.Fatalf("stale proposal state = %s, want pending", ev.state(s1.ID))
 	}
 }
