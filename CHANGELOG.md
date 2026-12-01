@@ -1,6 +1,7 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-02 - Added a short README to the assets folder about the promo materials (logo, social preview, hero animation)
 - 2026-12-01 release v0.2.0
 - 2026-12-01 - Added two owner settings: approval of proposals can be turned off (valid proposals are then applied on submit by the audited auto-approve actor, stale ones stay pending) and the default diff view of the review page (unified or split)
 - 2026-11-10 release v0.1.11
