@@ -1,6 +1,8 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-04 release v0.2.2
+- 2026-12-04 - Changed the license copyright holder to Walke Gábor
 - 2026-12-02 release v0.2.1
 - 2026-12-02 - Added a short README to the assets folder about the promo materials (logo, social preview, hero animation)
 - 2026-12-01 release v0.2.0
