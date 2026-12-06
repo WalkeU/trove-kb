@@ -237,7 +237,9 @@ Keep the backup protected and do not restore it to recover a session: it contain
 
 `trove mcp` is a stdio MCP server that runs with an agent (or reader) token. It **refuses to start with an approver token**.
 
-Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
+Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
+
+`trove_read` returns the file `version`. Writing or deleting an existing file needs the version the change was made from; if the file changed since, the call fails with 409 and nothing is saved, so an agent cannot silently revert an approved change. `trove_edit` replaces one piece of text and keeps the rest of the file. Update the server first, then the clients (an older `trove mcp` cannot write existing files on a newer server).
 
 There is no approve, reject, import or review over MCP. Max message size is 8 MiB. Agents get their rules from `trove instructions` (the embedded [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 

@@ -40,10 +40,10 @@ Short technical design. The requirements live in the project plan; this file rec
 | Method and path | Roles | Purpose |
 |---|---|---|
 | `GET /head`, `GET /snapshot` (tar, header `X-Trove-Commit`) | all | read |
-| `GET /tree`, `GET /file?path=`, `GET /search?q=`, `GET /instructions` | all | read |
+| `GET /tree`, `GET /file?path=` (returns the blob `version`), `GET /search?q=`, `GET /instructions` | all | read |
 | `GET /status` | all | head, counts, visible proposals |
 | `POST /proposals` | agent | begin (draft) |
-| `POST /proposals/{id}/changes` | agent (own draft) | server-side write/delete (MCP); `GET /file?draft=id` is own-draft only |
+| `POST /proposals/{id}/changes` | agent (own draft) | server-side put/edit/delete (MCP); put and delete of an existing file need the `version` read (409 otherwise, nothing saved); `GET /file?draft=id` is own-draft only |
 | `POST /proposals/{id}/submit` | agent (own) | freeze, validate, digest |
 | `POST /proposals/{id}/abort`, `POST /proposals/{id}/rebase` | agent (own) | |
 | `GET /proposals`, `GET /proposals/{id}` | agent (own, plus other agents' non-draft with `?agents=all` on the list), approver (all) | read-only; other agents' drafts are "not found"; any other `agents` value is 400; reads are not audited |
@@ -125,3 +125,8 @@ Role check, state `pending`, digest equal (constant time), digest recomputed fro
 - Approve: content check outside the mutex, cached per digest; under the mutex only `CheckStructure` (tree rules) on base and HEAD; idempotent branch fail closed. State changes go through `commitState` (copy, save, then swap).
 - A pending proposal that no longer fits HEAD structurally is shown `stale` and can be rebased.
 - Secret rule: key at a word start, Hungarian/German key words, placeholder and code-snippet values ignored, `key: value` needs a quoted or password-shaped value. Path allowlist narrowed to U+00C0-U+017F letters (minus lookalikes); supplementary variation selectors block in content.
+
+## Proposal flow changes (2026-12)
+
+- Lost update fix: `GET /file` and `trove_read` return `version` (git blob id of the returned content, also through a draft). `POST /proposals/{id}/changes` has put, edit and delete; put or delete of a file that exists in the draft view must carry the `version` it was made from. A missing or different version is 409, nothing is saved, and the message does not contain the current version, so the agent has to read again. A new file needs no version; a second write to the same file uses the version the previous write returned.
+- `trove_edit` (`old_text`, `new_text`, optional `version`) replaces one exact, unique match; quota is charged for the whole file. The CLI is unchanged (`trove submit` uses the synced commit as base). Old `trove mcp` can read and create new files on a new server but is refused for existing files; new `trove mcp` refuses an old server.

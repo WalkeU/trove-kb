@@ -260,7 +260,9 @@ A mentést védd; session helyreállításához ne másold vissza, mert a régi 
 
 A `trove mcp` stdio MCP szerver agent (vagy reader) tokennel; **approver tokennel megtagadja az indulást**.
 
-Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
+Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
+
+A `trove_read` visszaadja a fájl `version` értékét. Meglévő fájl írásához vagy törléséhez az a verzió kell, amelyből a változtatás készült; ha a fájl azóta változott, a hívás 409-cel elbukik és semmi sem mentődik, így az agent nem állíthat vissza csendben egy jóváhagyott változtatást. A `trove_edit` egyetlen szövegrészt cserél, a fájl többi része marad. Előbb a szervert frissítsd, aztán a klienseket (a régebbi `trove mcp` új szerveren nem ír meglévő fájlt).
 
 Approve, reject, import és review nincs. Egy üzenet legfeljebb 8 MiB. Az agentek a szabályokat a `trove instructions` paranccsal kapják (beágyazott [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 
