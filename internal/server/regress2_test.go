@@ -60,7 +60,7 @@ func TestRegressC2SiblingFolderTwinNotStuck(t *testing.T) {
 	}
 	_, err := ev.e.Approve(owner, b.ID, b.Digest)
 	wantKind(t, err, KindConflict)
-	if _, err := ev.e.Rebase(agent2, b.ID); err != nil {
+	if _, err := ev.e.Rebase(agent2, b.ID, nil); err != nil {
 		t.Fatalf("B must be rebasable: %v", err)
 	}
 }

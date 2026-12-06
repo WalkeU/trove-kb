@@ -221,10 +221,12 @@ func (c *Client) Abort(id string) (api.Summary, error) {
 	return s, err
 }
 
-// Rebase supersedes a stale proposal with a new draft.
-func (c *Client) Rebase(id string) (api.RebaseResp, error) {
+// Rebase supersedes a draft or a stale proposal with a new draft at HEAD.
+// changes is the content of a draft that the server does not have; nil
+// means "use what is on the server".
+func (c *Client) Rebase(id string, changes []store.Change) (api.RebaseResp, error) {
 	var r api.RebaseResp
-	err := c.call("POST", pid(id)+"/rebase", nil, struct{}{}, &r)
+	err := c.call("POST", pid(id)+"/rebase", nil, api.RebaseReq{Changes: changes}, &r)
 	return r, err
 }
 

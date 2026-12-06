@@ -49,7 +49,8 @@ non-loopback host needs --insecure-http or TROVE_INSECURE_HTTP=1):
   trove submit [--draft id] [--dry-run] [paths...]   submit local changes (agent); --dry-run only checks and shows the diff
   trove list [--state s] [--all-agents]      list proposals (own for agents; --all-agents adds other agents' non-draft ones)
   trove show <id>                            show a proposal with its content (read-only)
-  trove rebase <id>                          rebase a stale proposal (agent)
+  trove rebase <id>                          move an outdated draft or stale proposal to the current files (agent)
+  trove drop [--draft id] <path>...          settle files a rebase left open: they stay as they are (agent)
   trove abort <id>                           withdraw a draft or proposal (agent)
   trove review [id]                          list or review proposals (approver)
   trove approve <id> --digest <sha256>       approve (approver)
@@ -98,6 +99,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		err = e.show(rest)
 	case "rebase":
 		err = e.rebase(rest)
+	case "drop":
+		err = e.drop(rest)
 	case "abort":
 		err = e.abort(rest)
 	case "review":
@@ -455,6 +458,9 @@ func (e *env) status(args []string) error {
 			}
 			fmt.Fprintf(e.out, "  %-8s %s (%s)\n", m.Kind, line(m.Path), line(cov))
 		}
+		if r := ws.State.Rebase; r != nil {
+			fmt.Fprintf(e.out, "  interrupted rebase: run trove rebase %s to finish it\n", line(r.ID))
+		}
 		for id, base := range ws.State.Drafts {
 			fmt.Fprintf(e.out, "  open draft %s (base %s)\n", line(id), line(short(base)))
 		}
@@ -652,15 +658,39 @@ func (e *env) rebase(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, ref, err := client.Rebase(cl, ws, id)
-	if ref != "" {
-		fmt.Fprintf(e.out, "old proposal content saved for reference in %s\n", line(ref))
-	}
+	res, err := client.Rebase(cl, ws, id)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(e.out, "proposal %s superseded; new draft %s at %s\n", line(id), line(res.New.ID), line(short(res.New.Base)))
-	fmt.Fprintln(e.out, "redo the change on the fresh files, then run trove submit")
+	fmt.Fprintln(e.out, client.RebaseText(res.RebaseResp, res.Dir))
+	fmt.Fprintln(e.out, "next: trove submit --dry-run, then trove submit")
+	return nil
+}
+
+func (e *env) drop(args []string) error {
+	fs := newFlags("drop")
+	draft := fs.String("draft", "", "draft id (default: the only open draft)")
+	var cf clientFlags
+	cf.register(fs)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: trove drop [--draft id] <path>...")
+	}
+	ws, cl, err := cf.workspace()
+	if err != nil {
+		return err
+	}
+	r, err := client.Drop(cl, ws, *draft, pos)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(e.out, "dropped %d file(s) from draft %s\n", len(pos), line(r.ID))
+	for _, p := range r.Unresolved {
+		fmt.Fprintf(e.out, "  still open: %s\n", line(p))
+	}
 	return nil
 }
 

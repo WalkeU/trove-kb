@@ -82,15 +82,12 @@ func (e *Engine) current(in *inspection) bool {
 // reads, validation, diff statistics) runs outside the engine mutex: the
 // caller must test current again before it changes anything.
 func (e *Engine) inspect(ctx context.Context, a auth.Actor, event, id string, changes []store.Change) (in *inspection, release func(), err error) {
+	sent := changes // the stored draft never contains its unresolved files
 	in, changes, err = e.reserveInspection(a, event, id, changes)
 	if err != nil {
 		return nil, nil, err
 	}
-	release = func() {
-		e.mu.Lock()
-		delete(e.inflight, a.Name)
-		e.mu.Unlock()
-	}
+	release = func() { e.releaseInspection(a) }
 	done := false
 	defer func() {
 		if !done {
@@ -101,9 +98,23 @@ func (e *Engine) inspect(ctx context.Context, a auth.Actor, event, id string, ch
 	if err != nil {
 		return nil, nil, newErr(KindInternal, "%v", err)
 	}
+	// A file that a rebase left open must not be missing from the proposal
+	// by accident.
+	in.q.Unresolved = missing(in.q.Unresolved, sent)
+	var open []string
+	for _, u := range in.q.Unresolved {
+		open = append(open, fmt.Sprintf("%s: not resolved after the rebase: make your change on the current text, or drop the file (trove_drop, trove drop)", safe.Line(u.Path, 0)))
+	}
+	in.res.Errors = append(open, in.res.Errors...)
 	in.q.Warnings = in.res.Warnings
 	done = true
 	return in, release, nil
+}
+
+func (e *Engine) releaseInspection(a auth.Actor) {
+	e.mu.Lock()
+	delete(e.inflight, a.Name)
+	e.mu.Unlock()
 }
 
 // reserveInspection takes the quota and the in-flight slot of the agent and
@@ -117,8 +128,8 @@ func (e *Engine) reserveInspection(a auth.Actor, event, id string, changes []sto
 		return nil, nil, err
 	}
 	if e.inflight[a.Name] {
-		e.refused(a, event, id, "limit", "another submit or check in progress")
-		return nil, nil, newErr(KindLimit, "another submit or check of this agent is in progress")
+		e.refused(a, event, id, "limit", "another submit, check or rebase in progress")
+		return nil, nil, newErr(KindLimit, "another submit, check or rebase of this agent is in progress")
 	}
 	if changes == nil {
 		changes = append([]store.Change(nil), p.Changes...)
@@ -206,6 +217,7 @@ func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Su
 	now := e.now().UTC()
 	if err := e.commitState(p, func(q *store.Proposal) {
 		q.Changes = in.q.Changes
+		q.Unresolved = nil // all decided, or the validation had failed
 		q.State = store.StatePending
 		q.SubmittedAt = now
 		q.Warnings = res.Warnings

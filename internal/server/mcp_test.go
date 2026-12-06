@@ -88,3 +88,38 @@ func TestMCPLostUpdate(t *testing.T) {
 		t.Fatalf("final note: %q", got)
 	}
 }
+
+// The whole rebase over MCP, starting from a draft.
+func TestMCPRebase(t *testing.T) {
+	h := newHTTPEnv(t)
+	draft := h.toolJSON("trove_begin", map[string]any{"topic": "mine"})["id"]
+	for _, p := range []string{"notes/alpha.md", "notes/beta.md"} {
+		cur, _ := h.tool("trove_read", map[string]any{"path": p, "draft": draft})
+		h.toolJSON("trove_write", map[string]any{"draft": draft, "path": p, "content": cur[1] + "Mine.\n", "version": versionOf(t, cur[0])})
+	}
+	h.apply(put("notes/alpha.md", md("alpha", "Alpha note.\nTheirs.")))
+	out, isErr := h.tool("trove_rebase", map[string]any{"id": draft})
+	if isErr || len(out) != 3 {
+		t.Fatalf("rebase: %q", out)
+	}
+	for _, want := range []string{"carried over: 1 file(s)", "put    notes/beta.md", "notes/alpha.md: changed in the knowledge base", "+Theirs.", "+Mine.", "trove_drop"} {
+		if !strings.Contains(out[0], want) {
+			t.Fatalf("output lacks %q: %s", want, out[0])
+		}
+	}
+	if out[2] != md("alpha", "Alpha note.")+"Mine.\n" {
+		t.Fatalf("own old version: %q", out[2])
+	}
+	d, err := h.e.Get(agent1, draft.(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft = d.SupersededBy
+	if msg, isErr := h.tool("trove_submit", map[string]any{"draft": draft}); !isErr || !strings.Contains(msg[0], "notes/alpha.md: not resolved") {
+		t.Fatalf("incomplete draft submitted: %q", msg)
+	}
+	h.toolJSON("trove_edit", map[string]any{"draft": draft, "path": "notes/alpha.md", "old_text": "Theirs.\n", "new_text": "Theirs.\nMine.\n"})
+	if s := h.toolJSON("trove_submit", map[string]any{"draft": draft}); len(s["files"].([]any)) != 2 {
+		t.Fatalf("submitted: %v", s)
+	}
+}

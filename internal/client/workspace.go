@@ -30,6 +30,7 @@ type State struct {
 	Manifest  map[string]string            `json:"manifest,omitempty"`  // path -> sha256 at Commit
 	Drafts    map[string]string            `json:"drafts,omitempty"`    // draft id -> base commit
 	Submitted map[string]map[string]string `json:"submitted,omitempty"` // proposal id -> path -> sha256 ("" = deleted)
+	Rebase    *RebaseState                 `json:"rebase,omitempty"`    // an unfinished rebase
 }
 
 // Workspace is a local mirror directory.
@@ -269,16 +270,25 @@ func checkSnapshot(files map[string][]byte) error {
 // ApplySnapshot replaces the mirror content with files and records commit.
 // The caller must have checked that no uncovered local modification exists.
 func (w *Workspace) ApplySnapshot(commit string, files map[string][]byte) error {
-	if err := checkSnapshot(files); err != nil {
-		return err
+	return w.apply(commit, files, files, nil)
+}
+
+// apply makes the mirror hold target and records files as the content of
+// commit, so the difference shows up as local modifications. finish (may be
+// nil) changes more of the state before it is saved: once, at the end.
+func (w *Workspace) apply(commit string, files, target map[string][]byte, finish func()) error {
+	for _, set := range []map[string][]byte{files, target} {
+		if err := checkSnapshot(set); err != nil {
+			return err
+		}
 	}
 	current, _, err := w.Scan()
 	if err != nil {
 		return err
 	}
-	// Remove files that are not part of the new snapshot.
+	// Remove files that are not part of the new content.
 	for p := range current {
-		if _, keep := files[p]; keep {
+		if _, keep := target[p]; keep {
 			continue
 		}
 		lp, err := w.localPath(p)
@@ -292,21 +302,17 @@ func (w *Workspace) ApplySnapshot(commit string, files map[string][]byte) error 
 	}
 	// Folders of files deleted locally (already gone) may be left empty.
 	for p := range w.State.Manifest {
-		if _, keep := files[p]; !keep {
+		if _, keep := target[p]; !keep {
 			w.removeEmptyParents(p)
 		}
 	}
-	manifest := map[string]string{}
-	names := make([]string, 0, len(files))
-	for p := range files {
+	names := make([]string, 0, len(target))
+	for p := range target {
 		names = append(names, p)
 	}
 	sort.Strings(names)
 	for _, p := range names {
-		data := files[p]
-		h := sum(data)
-		manifest[p] = h
-		if current[p] == h {
+		if h, ok := current[p]; ok && h == sum(target[p]) {
 			continue
 		}
 		lp, err := w.localPath(p)
@@ -316,13 +322,20 @@ func (w *Workspace) ApplySnapshot(commit string, files map[string][]byte) error 
 		if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
 			return err
 		}
-		if err := store.WriteFileAtomic(lp, data); err != nil {
+		if err := store.WriteFileAtomic(lp, target[p]); err != nil {
 			return err
 		}
+	}
+	manifest := map[string]string{}
+	for p, b := range files {
+		manifest[p] = sum(b)
 	}
 	w.State.Commit = commit
 	w.State.Manifest = manifest
 	w.State.Submitted = nil
+	if finish != nil {
+		finish()
+	}
 	return w.Save()
 }
 
@@ -337,37 +350,43 @@ func (w *Workspace) removeEmptyParents(p string) {
 	}
 }
 
-// WriteReference stores a copy of a proposal's changes under
-// .trove/rebase/<id>/ so the agent can redo them after a rebase.
+// WriteReference stores a copy of a proposal's changes in RebaseDir, so
+// nothing is lost when the mirror moves on and the agent can redo them.
 func (w *Workspace) WriteReference(id string, changes []store.Change) (string, error) {
 	if !store.ValidID(id) {
 		return "", fmt.Errorf("invalid id")
 	}
-	root := filepath.Join(w.Dir, MetaDir, "rebase", id)
-	var deleted []string
+	root := w.RebaseDir(id)
+	return root, writeCopies(root, changes)
+}
+
+// writeCopies writes the changes below root. Every file is synced to disk:
+// the originals are overwritten next.
+func writeCopies(root string, changes []store.Change) error {
 	for _, c := range changes {
 		if err := safeRel(c.Path); err != nil {
-			return "", err
+			return err
 		}
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	var deleted []string
+	for _, c := range changes {
 		if c.Op == store.OpDelete {
 			deleted = append(deleted, c.Path)
 			continue
 		}
 		lp := filepath.Join(root, filepath.FromSlash(c.Path))
 		if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
-			return "", err
+			return err
 		}
-		if err := os.WriteFile(lp, []byte(c.Content), 0o644); err != nil {
-			return "", err
-		}
-	}
-	if len(deleted) > 0 {
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(filepath.Join(root, "DELETED.txt"), []byte(strings.Join(deleted, "\n")+"\n"), 0o644); err != nil {
-			return "", err
+		if err := store.WriteFileAtomic(lp, []byte(c.Content)); err != nil {
+			return err
 		}
 	}
-	return root, nil
+	if len(deleted) == 0 {
+		return nil
+	}
+	return store.WriteFileAtomic(filepath.Join(root, "DELETED.txt"), []byte(strings.Join(deleted, "\n")+"\n"))
 }

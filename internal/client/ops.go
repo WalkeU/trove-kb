@@ -30,12 +30,15 @@ func (e *UncoveredError) Error() string {
 // mirror has modifications not covered by a submitted proposal, or
 // unsupported files (symlinks).
 func Sync(c *Client, w *Workspace, commit string) (string, error) {
+	if err := w.idle(); err != nil {
+		return "", err
+	}
 	mods, problems, err := w.Modifications()
 	if err != nil {
 		return "", err
 	}
 	if len(problems) > 0 {
-		return "", fmt.Errorf("unsupported files in the mirror:\n  %s", safe.Text(strings.Join(problems, "\n  "), 300, 0))
+		return "", problemsError(problems)
 	}
 	var uncovered []Mod
 	for _, m := range mods {
@@ -72,7 +75,7 @@ func PendingChanges(w *Workspace, paths []string) ([]store.Change, error) {
 		return nil, err
 	}
 	if len(problems) > 0 {
-		return nil, fmt.Errorf("unsupported files in the mirror:\n  %s", safe.Text(strings.Join(problems, "\n  "), 300, 0))
+		return nil, problemsError(problems)
 	}
 	var changes []store.Change
 	for _, m := range mods {
@@ -130,6 +133,9 @@ func Begin(c *Client, w *Workspace, topic string, scope []string) (api.Summary, 
 	if !w.Synced() {
 		return api.Summary{}, fmt.Errorf("the mirror has not been synced yet; run trove sync first")
 	}
+	if err := w.idle(); err != nil {
+		return api.Summary{}, err
+	}
 	s, err := c.Begin(api.BeginReq{Topic: topic, Scope: scope, Base: w.State.Commit})
 	if err != nil {
 		return s, err
@@ -143,12 +149,15 @@ func Begin(c *Client, w *Workspace, topic string, scope []string) (api.Summary, 
 
 // draftContent picks the draft and builds the change set to send for it.
 func draftContent(w *Workspace, draftID string, paths []string) (string, []store.Change, error) {
+	if err := w.idle(); err != nil {
+		return "", nil, err
+	}
 	id, err := PickDraft(w, draftID)
 	if err != nil {
 		return "", nil, err
 	}
 	if base := w.State.Drafts[id]; base != w.State.Commit {
-		return "", nil, fmt.Errorf("draft %s is based on %s but the mirror is at %s; abort it and begin again", id, short(base), short(w.State.Commit))
+		return "", nil, baseError(id, base, w.State.Commit)
 	}
 	changes, err := PendingChanges(w, paths)
 	if err != nil {
@@ -195,36 +204,41 @@ func Submit(c *Client, w *Workspace, draftID string, paths []string) (api.Summar
 	return s, w.Save()
 }
 
+// Drop tells the server that files of a draft are not going to be changed
+// after all, which settles files that a rebase left open.
+func Drop(c *Client, w *Workspace, draftID string, paths []string) (api.ChangeResp, error) {
+	var r api.ChangeResp
+	if err := w.idle(); err != nil {
+		return r, err
+	}
+	id, err := PickDraft(w, draftID)
+	if err != nil {
+		return r, err
+	}
+	for _, p := range paths {
+		if r, err = c.WriteChange(id, api.ChangeReq{Path: strings.ReplaceAll(p, "\\", "/"), Op: api.OpDrop}); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
 // Forget removes a proposal from the mirror bookkeeping.
 func Forget(w *Workspace, id string) error {
 	delete(w.State.Drafts, id)
 	delete(w.State.Submitted, id)
+	if r := w.State.Rebase; r != nil && (id == r.ID || id == r.New) {
+		w.State.Rebase = nil
+	}
 	return w.Save()
 }
 
-// Rebase supersedes a stale proposal, keeps a reference copy of its
-// changes, syncs the mirror to the new base and registers the new draft.
-func Rebase(c *Client, w *Workspace, id string) (api.RebaseResp, string, error) {
-	res, err := c.Rebase(id)
-	if err != nil {
-		return res, "", err
-	}
-	ref, err := w.WriteReference(res.Old.ID, res.Old.Changes)
-	if err != nil {
-		return res, "", err
-	}
-	if w.State.Drafts == nil {
-		w.State.Drafts = map[string]string{}
-	}
-	w.State.Drafts[res.New.ID] = res.New.Base
-	if err := w.Save(); err != nil {
-		return res, ref, err
-	}
-	if _, err := Sync(c, w, res.New.Base); err != nil {
-		return res, ref, fmt.Errorf("new draft %s created, but sync failed: %w", res.New.ID, err)
-	}
-	delete(w.State.Submitted, id)
-	return res, ref, w.Save()
+func problemsError(problems []string) error {
+	return fmt.Errorf("unsupported files in the mirror:\n  %s", safe.Text(strings.Join(problems, "\n  "), 300, 0))
+}
+
+func baseError(id, base, commit string) error {
+	return fmt.Errorf("draft %s is based on %s but the mirror is at %s; abort it and begin again", id, short(base), short(commit))
 }
 
 func short(s string) string {

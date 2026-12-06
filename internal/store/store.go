@@ -45,7 +45,7 @@ func (s State) Terminal() bool {
 func (s State) Open() bool { return s == StateDraft || s == StatePending }
 
 var transitions = map[State][]State{
-	StateDraft:   {StatePending, StateAborted, StateExpired},
+	StateDraft:   {StatePending, StateAborted, StateExpired, StateSuperseded},
 	StatePending: {StateApplied, StateRejected, StateAborted, StateExpired, StateSuperseded},
 }
 
@@ -74,25 +74,36 @@ type Change struct {
 	Size int `json:"size,omitempty"`
 }
 
+// Unresolved is a change that a rebase could not carry over, because the
+// file changed in the knowledge base after Base, the commit the change was
+// made on. It is not part of the proposal, only kept for the agent.
+type Unresolved struct {
+	Change
+	Base string `json:"base"`
+}
+
 // Proposal is the stored metadata and content of one proposal.
 type Proposal struct {
-	ID            string    `json:"id"`
-	State         State     `json:"state"`
-	Topic         string    `json:"topic"`
-	Agent         string    `json:"agent"`
-	Scope         []string  `json:"scope,omitempty"`
-	Base          string    `json:"base"`
-	Supersedes    string    `json:"supersedes,omitempty"`
-	SupersededBy  string    `json:"superseded_by,omitempty"`
-	Changes       []Change  `json:"changes"`
-	Digest        string    `json:"digest,omitempty"`
-	Warnings      []string  `json:"warnings,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	SubmittedAt   time.Time `json:"submitted_at,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	AppliedCommit string    `json:"applied_commit,omitempty"`
-	DecidedBy     string    `json:"decided_by,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
+	ID           string   `json:"id"`
+	State        State    `json:"state"`
+	Topic        string   `json:"topic"`
+	Agent        string   `json:"agent"`
+	Scope        []string `json:"scope,omitempty"`
+	Base         string   `json:"base"`
+	Supersedes   string   `json:"supersedes,omitempty"`
+	SupersededBy string   `json:"superseded_by,omitempty"`
+	Changes      []Change `json:"changes"`
+	// Unresolved lists what is still open after a rebase (drafts only: such
+	// a draft cannot be submitted, so the digest never has to cover it).
+	Unresolved    []Unresolved `json:"unresolved,omitempty"`
+	Digest        string       `json:"digest,omitempty"`
+	Warnings      []string     `json:"warnings,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	SubmittedAt   time.Time    `json:"submitted_at,omitempty"`
+	UpdatedAt     time.Time    `json:"updated_at"`
+	AppliedCommit string       `json:"applied_commit,omitempty"`
+	DecidedBy     string       `json:"decided_by,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
 	// BytesWritten counts every byte the agent wrote into this proposal
 	// (overwrites included); it feeds the per-agent daily quota.
 	BytesWritten int `json:"bytes_written,omitempty"`
@@ -139,6 +150,7 @@ func (p *Proposal) Clone() *Proposal {
 	q := *p
 	q.Scope = append([]string(nil), p.Scope...)
 	q.Changes = append([]Change(nil), p.Changes...)
+	q.Unresolved = append([]Unresolved(nil), p.Unresolved...)
 	q.Warnings = append([]string(nil), p.Warnings...)
 	q.Writes = append([]WriteMark(nil), p.Writes...)
 	return &q
@@ -148,11 +160,17 @@ func (p *Proposal) Clone() *Proposal {
 // Closed proposals do not keep content: applied content lives in git, and
 // discarded content must not accumulate on disk or in memory.
 func (p *Proposal) DropContent() {
-	for i := range p.Changes {
-		if p.Changes[i].Content != "" {
-			p.Changes[i].Size = len(p.Changes[i].Content)
-			p.Changes[i].Content = ""
+	drop := func(c *Change) {
+		if c.Content != "" {
+			c.Size = len(c.Content)
+			c.Content = ""
 		}
+	}
+	for i := range p.Changes {
+		drop(&p.Changes[i])
+	}
+	for i := range p.Unresolved {
+		drop(&p.Unresolved[i].Change)
 	}
 	p.ContentDropped = true
 }
@@ -173,6 +191,11 @@ func Marshal(p *Proposal) ([]byte, error) {
 // SortChanges orders changes by path (the canonical order).
 func SortChanges(c []Change) {
 	sort.Slice(c, func(i, j int) bool { return c[i].Path < c[j].Path })
+}
+
+// SortUnresolved orders unresolved files by path.
+func SortUnresolved(u []Unresolved) {
+	sort.Slice(u, func(i, j int) bool { return u[i].Path < u[j].Path })
 }
 
 // ComputeDigest returns the SHA-256 fingerprint of everything an approver

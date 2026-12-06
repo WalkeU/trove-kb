@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"trove/internal/api"
@@ -27,6 +29,9 @@ type flow struct {
 	t   *testing.T
 	e   *server.Engine
 	dir string
+	// fault breaks requests: "down" fails before the server does anything,
+	// "lost" lets it work and drops the answer.
+	fault atomic.Pointer[func(r *http.Request) string]
 }
 
 var (
@@ -74,9 +79,23 @@ func newFlow(t *testing.T, files map[string]string) *flow {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(server.NewHandler(e, keys, log.New(io.Discard, "", 0)))
-	t.Cleanup(srv.Close)
 	f := &flow{t: t, e: e, dir: t.TempDir()}
+	h := server.NewHandler(e, keys, log.New(io.Discard, "", 0))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mode := ""
+		if fault := f.fault.Load(); fault != nil {
+			mode = (*fault)(r)
+		}
+		switch mode {
+		case "":
+			h.ServeHTTP(w, r)
+			return
+		case "lost":
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(srv.Close)
 	t.Setenv("TROVE_URL", srv.URL)
 	t.Setenv("TROVE_TOKEN", tok)
 	t.Setenv("TROVE_DIR", f.dir)

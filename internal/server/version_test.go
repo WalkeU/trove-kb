@@ -200,8 +200,22 @@ func TestWriteIntoOldDraft(t *testing.T) {
 	f := ev.read("notes/alpha.md", "")
 	_, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/alpha.md", Op: store.OpPut, Content: f.Content + "x\n", Version: f.Version})
 	wantKind(t, err, KindConflict)
-	if !strings.Contains(err.Error(), "after this draft was opened") {
+	if !strings.Contains(err.Error(), "after this draft was opened") || !strings.Contains(err.Error(), "begin a new one") {
 		t.Fatalf("unclear message: %v", err)
+	}
+	_, err = ev.e.Rebase(agent1, d.ID, nil) // an empty draft (or the one of an older CLI)
+	wantKind(t, err, KindConflict)
+	// With something in the draft the way out is a rebase.
+	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/new.md", Op: store.OpPut, Content: md("n", "x")}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/alpha.md", Op: store.OpDelete, Version: f.Version})
+	if wantKind(t, err, KindConflict); !strings.Contains(err.Error(), "trove_rebase") {
+		t.Fatalf("unclear message: %v", err)
+	}
+	r := ev.rebase(d.ID, nil)
+	if _, err := ev.e.WriteChange(agent1, r.New.ID, api.ChangeReq{Path: "notes/alpha.md", Op: store.OpDelete, Version: f.Version}); err != nil {
+		t.Fatalf("after the rebase: %v", err)
 	}
 }
 

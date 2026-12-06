@@ -83,7 +83,7 @@ func TestCrossReadHidesOverlapIDsAndSuccessorDraft(t *testing.T) {
 	if _, err := ev.e.Approve(owner, b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
-	rb, err := ev.e.Rebase(agent1, a.ID)
+	rb, err := ev.e.Rebase(agent1, a.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestCrossReadDoesNotGrantWrites(t *testing.T) {
 		wantKind(t, err, KindNotFound)
 		_, err = ev.e.Abort(agent2, id)
 		wantKind(t, err, KindNotFound)
-		_, err = ev.e.Rebase(agent2, id)
+		_, err = ev.e.Rebase(agent2, id, nil)
 		wantKind(t, err, KindNotFound)
 		_, err = ev.e.ReadFile(agent2, "notes/alpha.md", id)
 		wantKind(t, err, KindNotFound)

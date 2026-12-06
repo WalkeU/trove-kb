@@ -447,7 +447,11 @@ func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) rebase(w http.ResponseWriter, r *http.Request) {
-	res, err := h.e.Rebase(actorOf(r), r.PathValue("id"))
+	var req api.RebaseReq
+	if r.ContentLength != 0 && !h.decode(w, r, h.submitLimit(), &req) {
+		return
+	}
+	res, err := h.e.Rebase(actorOf(r), r.PathValue("id"), req.Changes)
 	if err != nil {
 		h.fail(w, err)
 		return
