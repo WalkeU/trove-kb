@@ -46,7 +46,7 @@ non-loopback host needs --insecure-http or TROVE_INSECURE_HTTP=1):
   trove sync                                 download HEAD into the mirror
   trove status                               local and server state
   trove begin "<topic>" [--scope a,b]        open a draft (agent)
-  trove submit [--draft id] [--dry-run] [paths...]   submit local changes (agent)
+  trove submit [--draft id] [--dry-run] [paths...]   submit local changes (agent); --dry-run only checks and shows the diff
   trove list [--state s] [--all-agents]      list proposals (own for agents; --all-agents adds other agents' non-draft ones)
   trove show <id>                            show a proposal with its content (read-only)
   trove rebase <id>                          rebase a stale proposal (agent)
@@ -510,7 +510,7 @@ func (e *env) begin(args []string) error {
 func (e *env) submit(args []string) error {
 	fs := newFlags("submit")
 	draft := fs.String("draft", "", "draft id (default: the only open draft)")
-	dry := fs.Bool("dry-run", false, "only show what would be submitted")
+	dry := fs.Bool("dry-run", false, "submit nothing: let the server check the changes and show the problems and the diff")
 	var cf clientFlags
 	cf.register(fs)
 	pos, err := parse(fs, args)
@@ -532,6 +532,22 @@ func (e *env) submit(args []string) error {
 		for _, c := range changes {
 			fmt.Fprintf(e.out, "%-6s %s (%d bytes)\n", c.Op, line(c.Path), len(c.Content))
 		}
+		if len(changes) == 0 {
+			return nil
+		}
+		if len(ws.State.Drafts) == 0 {
+			fmt.Fprintln(e.out, "no open draft: run trove begin \"<topic>\" to check these changes on the server")
+			return nil
+		}
+		res, err := client.Check(cl, ws, *draft, pos)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.out, "\n%s\n", client.CheckText(res))
+		if !res.OK {
+			return fmt.Errorf("the check found problems; nothing was submitted")
+		}
+		fmt.Fprintln(e.out, "dry run: nothing was submitted")
 		return nil
 	}
 	s, err := client.Submit(cl, ws, *draft, pos)

@@ -21,8 +21,8 @@ func TestNoApprovalTools(t *testing.T) {
 			}
 		}
 	}
-	if len(tools) != 13 {
-		t.Fatalf("expected the 13 planned tools, got %d", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("expected the 14 planned tools, got %d", len(tools))
 	}
 }
 
