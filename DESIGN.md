@@ -45,6 +45,7 @@ Short technical design. The requirements live in the project plan; this file rec
 | `POST /proposals` | agent | begin (draft) |
 | `POST /proposals/{id}/changes` | agent (own draft) | server-side put/edit/delete (MCP); put and delete of an existing file need the `version` read (409 otherwise, nothing saved); `GET /file?draft=id` is own-draft only |
 | `POST /proposals/{id}/submit` | agent (own) | freeze, validate, digest |
+| `POST /proposals/{id}/check` | agent (own draft) | same body and validation as submit, changes nothing |
 | `POST /proposals/{id}/abort`, `POST /proposals/{id}/rebase` | agent (own) | |
 | `GET /proposals`, `GET /proposals/{id}` | agent (own, plus other agents' non-draft with `?agents=all` on the list), approver (all) | read-only; other agents' drafts are "not found"; any other `agents` value is 400; reads are not audited |
 | `GET /proposals/{id}/review` | approver | diff, warnings, digest |
@@ -130,3 +131,4 @@ Role check, state `pending`, digest equal (constant time), digest recomputed fro
 
 - Lost update fix: `GET /file` and `trove_read` return `version` (git blob id of the returned content, also through a draft). `POST /proposals/{id}/changes` has put, edit and delete; put or delete of a file that exists in the draft view must carry the `version` it was made from. A missing or different version is 409, nothing is saved, and the message does not contain the current version, so the agent has to read again. A new file needs no version; a second write to the same file uses the version the previous write returned.
 - `trove_edit` (`old_text`, `new_text`, optional `version`) replaces one exact, unique match; quota is charged for the whole file. The CLI is unchanged (`trove submit` uses the synced commit as base). Old `trove mcp` can read and create new files on a new server but is refused for existing files; new `trove mcp` refuses an old server.
+- `POST /proposals/{id}/check` (MCP `trove_check`, `trove submit --dry-run`) takes the submit body and runs the submit validation, but changes nothing: no state change, no audit line. It returns `ok`, `errors`, `summary` (`warnings`, `status` ready or stale, `stale_files`, `overlap_count`) and `files` with the escaped diff against the base and the untrusted-data `notice`. Content sent with a check is charged to the daily byte quota like a submit; checking the server-side draft is free. One submit or check per agent at a time, and the same 4 validation slots, outside the engine mutex.
