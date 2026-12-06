@@ -11,6 +11,7 @@ import (
 	"trove/internal/api"
 	"trove/internal/safe"
 	"trove/internal/store"
+	"trove/internal/validate"
 )
 
 // RebaseState marks a rebase that has started and not finished yet. It is
@@ -22,7 +23,10 @@ type RebaseState struct {
 	// "" = deleted). A copy of each is in RebaseDir, so the mirror files with
 	// this content may be overwritten.
 	Saved map[string]string `json:"saved,omitempty"`
-	New   string            `json:"new,omitempty"` // the new draft, once known
+	// Sent lists the files of a draft whose content is the mirror. The server
+	// may have got an earlier state of them (see keepNewer).
+	Sent []string `json:"sent,omitempty"`
+	New  string   `json:"new,omitempty"` // the new draft, once known
 }
 
 // RebaseResult is the server's answer and the folder with the copies of the
@@ -77,7 +81,8 @@ func Rebase(c *Client, w *Workspace, id string) (RebaseResult, error) {
 	var changes []store.Change
 	// Not started, or the server never got the request: either way the
 	// mirror is still untouched.
-	fresh := w.State.Rebase == nil || old.State.Open()
+	again := w.State.Rebase != nil
+	fresh := !again || old.State.Open()
 	if fresh {
 		if changes, err = startRebase(w, old); err != nil {
 			return res, err
@@ -87,6 +92,10 @@ func Rebase(c *Client, w *Workspace, id string) (RebaseResult, error) {
 		var ae *APIError
 		if !errors.As(err, &ae) || ae.Status >= http.StatusInternalServerError {
 			return res, fmt.Errorf("the mirror was not changed; run trove rebase %s again: %w", id, err)
+		}
+		if again && ae.Status == http.StatusTooManyRequests {
+			// Most likely the server is still working on the first request.
+			return res, fmt.Errorf("the mirror was not changed; run trove rebase %s again in a moment: %w", id, err)
 		}
 		if !fresh {
 			return res, w.giveUp(err)
@@ -141,8 +150,10 @@ func startRebase(w *Workspace, old api.Detail) ([]store.Change, error) {
 	}
 	base, ours := w.State.Drafts[old.ID]
 	var changes []store.Change
-	if ours && old.State == store.StateDraft {
-		// The content of this draft is the mirror.
+	mirror := ours && (old.State == store.StateDraft || old.State == store.StateSuperseded)
+	if mirror {
+		// The content of this draft is the mirror. Superseded: an earlier run
+		// reached the server, but this mirror does not know about it.
 		if base != w.State.Commit {
 			return nil, baseError(old.ID, base, w.State.Commit)
 		}
@@ -176,7 +187,7 @@ func startRebase(w *Workspace, old api.Detail) ([]store.Change, error) {
 	if err := setAside(w.RebaseDir(old.ID)); err != nil {
 		return nil, err
 	}
-	if old.State.Open() {
+	if mirror || old.State.Open() {
 		if _, err := w.WriteReference(old.ID, keep); err != nil {
 			return nil, err
 		}
@@ -189,6 +200,9 @@ func startRebase(w *Workspace, old api.Detail) ([]store.Change, error) {
 	}
 	var others []store.Change
 	r := &RebaseState{ID: old.ID, Saved: map[string]string{}}
+	for _, ch := range changes {
+		r.Sent = append(r.Sent, ch.Path)
+	}
 	for _, m := range mods {
 		r.Saved[m.Path] = m.Hash
 		if h, ok := kept[m.Path]; ok && h == m.Hash {
@@ -251,6 +265,9 @@ func applyRebase(c *Client, w *Workspace, res RebaseResult) error {
 			target[ch.Path] = []byte(ch.Content)
 		}
 	}
+	if err := w.keepNewer(res, files, target); err != nil {
+		return err
+	}
 	if err := w.checkOverwrite(files, target); err != nil {
 		return err
 	}
@@ -263,6 +280,56 @@ func applyRebase(c *Client, w *Workspace, res RebaseResult) error {
 		w.State.Drafts[res.New.ID] = got
 		w.State.Rebase = nil
 	})
+}
+
+// keepNewer handles edits made between an interrupted run and this one: the
+// server answers with what it got the first time. If nobody else touched
+// such a file, the local change is still right on the new base and stays. If
+// somebody did, the server cannot know that it is open, so it must not
+// disappear from the mirror.
+func (w *Workspace) keepNewer(res RebaseResult, files, target map[string][]byte) error {
+	current, _, err := w.Scan()
+	if err != nil {
+		return err
+	}
+	open := map[string]bool{}
+	for _, u := range res.Unresolved {
+		open[u.Path] = true
+	}
+	var edited []Mod
+	for _, p := range w.State.Rebase.Sent {
+		h := w.State.Rebase.Saved[p]
+		if open[p] || current[p] != h {
+			continue // the user decides; or the edit is undone already
+		}
+		var mine []byte
+		if h != "" {
+			if mine, err = os.ReadFile(filepath.Join(res.Dir, filepath.FromSlash(p))); err != nil {
+				return err
+			}
+			if sum(mine) != h {
+				return fmt.Errorf("the saved copy of %s was changed", safe.Line(p, 300))
+			}
+		}
+		now, exists := files[p]
+		old, had := w.State.Manifest[p]
+		switch {
+		case had == exists && (!had || old == sum(now)): // nobody else touched it
+			if h == "" {
+				delete(target, p)
+			} else {
+				target[p] = mine
+			}
+		case exists == (h != "") && validate.StripBOM(string(mine)) == string(now):
+			// The knowledge base has it already.
+		default:
+			edited = append(edited, Mod{Path: p, Kind: "modified", Hash: h})
+		}
+	}
+	if len(edited) == 0 {
+		return nil
+	}
+	return fmt.Errorf("files were edited after the rebase had started, and they changed in the knowledge base too; undo these edits first (copies are in %s): %w", res.Dir, &UncoveredError{Mods: edited})
 }
 
 // checkOverwrite makes sure that every file about to be replaced holds

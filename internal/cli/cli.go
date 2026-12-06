@@ -50,7 +50,7 @@ non-loopback host needs --insecure-http or TROVE_INSECURE_HTTP=1):
   trove list [--state s] [--all-agents]      list proposals (own for agents; --all-agents adds other agents' non-draft ones)
   trove show <id>                            show a proposal with its content (read-only)
   trove rebase <id>                          move an outdated draft or stale proposal to the current files (agent)
-  trove drop [--draft id] <path>...          settle files a rebase left open: they stay as they are (agent)
+  trove drop [--draft id] <path>...          take files out of the draft; they stay as in the knowledge base (agent)
   trove abort <id>                           withdraw a draft or proposal (agent)
   trove review [id]                          list or review proposals (approver)
   trove approve <id> --digest <sha256>       approve (approver)
@@ -683,12 +683,15 @@ func (e *env) drop(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := client.Drop(cl, ws, *draft, pos)
+	s, err := client.Drop(cl, ws, *draft, pos)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(e.out, "dropped %d file(s) from draft %s\n", len(pos), line(r.ID))
-	for _, p := range r.Unresolved {
+	fmt.Fprintf(e.out, "dropped %d file(s) from draft %s\n", len(pos), line(s.ID))
+	if _, err := os.Stat(ws.DropDir(s.ID)); err == nil {
+		fmt.Fprintf(e.out, "your versions of them are saved in %s\n", line(ws.DropDir(s.ID)))
+	}
+	for _, p := range s.Unresolved {
 		fmt.Fprintf(e.out, "  still open: %s\n", line(p))
 	}
 	return nil

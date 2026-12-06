@@ -103,3 +103,25 @@ func TestLoadV02Proposal(t *testing.T) {
 		t.Fatalf("loaded: %+v", p)
 	}
 }
+
+// Once the archive copy is written the proposal is closed, also if the
+// active file cannot be removed (on Windows another program may have it open).
+func TestSaveArchivedButNotRemoved(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Proposal{ID: "0123456789abcdef0123456789abcdef", State: StateAborted, UpdatedAt: time.Now()}
+	// A folder that is not empty cannot be removed.
+	if err := os.MkdirAll(filepath.Join(dir, "proposals", p.ID+".json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.LoadAll(time.Time{})
+	if err != nil || all[p.ID] == nil || all[p.ID].State != StateAborted {
+		t.Fatalf("loaded: %v %+v", err, all[p.ID])
+	}
+}

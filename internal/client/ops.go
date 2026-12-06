@@ -1,9 +1,14 @@
 package client
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"trove/internal/api"
 	"trove/internal/safe"
@@ -89,6 +94,10 @@ func PendingChanges(w *Workspace, paths []string) ([]store.Change, error) {
 		b, err := w.ReadLocal(m.Path)
 		if err != nil {
 			return nil, err
+		}
+		// JSON would silently replace the bytes it cannot carry.
+		if !utf8.Valid(b) {
+			return nil, fmt.Errorf("%s is not valid UTF-8; save it as UTF-8 and try again", safe.Line(m.Path, 300))
 		}
 		changes = append(changes, store.Change{Path: m.Path, Op: store.OpPut, Content: string(b)})
 	}
@@ -204,23 +213,103 @@ func Submit(c *Client, w *Workspace, draftID string, paths []string) (api.Summar
 	return s, w.Save()
 }
 
-// Drop tells the server that files of a draft are not going to be changed
-// after all, which settles files that a rebase left open.
-func Drop(c *Client, w *Workspace, draftID string, paths []string) (api.ChangeResp, error) {
-	var r api.ChangeResp
+// Drop takes files out of a draft, which also settles files that a rebase
+// left open. The content of a draft is what the mirror holds, so a local
+// change of the file is undone too; its text is kept in DropDir.
+func Drop(c *Client, w *Workspace, draftID string, paths []string) (api.Summary, error) {
+	var s api.Summary
 	if err := w.idle(); err != nil {
-		return r, err
+		return s, err
 	}
 	id, err := PickDraft(w, draftID)
 	if err != nil {
-		return r, err
+		return s, err
 	}
-	for _, p := range paths {
-		if r, err = c.WriteChange(id, api.ChangeReq{Path: strings.ReplaceAll(p, "\\", "/"), Op: api.OpDrop}); err != nil {
-			return r, err
+	if base := w.State.Drafts[id]; base != w.State.Commit {
+		return s, baseError(id, base, w.State.Commit)
+	}
+	all, problems, err := w.Modifications()
+	if err != nil {
+		return s, err
+	}
+	if len(problems) > 0 {
+		return s, problemsError(problems)
+	}
+	mods := map[string]Mod{}
+	for _, m := range all {
+		if m.Covered == "" {
+			mods[m.Path] = m
 		}
 	}
-	return r, nil
+	for _, p := range paths {
+		p = strings.ReplaceAll(p, "\\", "/")
+		m, local := mods[p]
+		r, err := c.WriteChange(id, api.ChangeReq{Path: p, Op: api.OpDrop})
+		var ae *APIError
+		switch {
+		case err == nil:
+			s = r.Summary
+		case local && errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+			// Only in the mirror. The proposal itself must exist, though.
+			d, err := c.Get(id)
+			if err != nil {
+				return s, err
+			}
+			s = d.Summary
+		default:
+			return s, err
+		}
+		if local {
+			if err := w.undo(c, id, m); err != nil {
+				return s, fmt.Errorf("%s: dropped, but the mirror still has the change: %w", safe.Line(p, 300), err)
+			}
+		}
+	}
+	return s, nil
+}
+
+// DropDir is where Drop keeps the local text of the files it undoes.
+func (w *Workspace) DropDir(id string) string {
+	return filepath.Join(w.Dir, MetaDir, "dropped", id)
+}
+
+// undo saves the local text of a modified file and restores the base text,
+// which the server returns through the draft now that the file is not in it.
+func (w *Workspace) undo(c *Client, id string, m Mod) error {
+	lp, err := w.localPath(m.Path)
+	if err != nil {
+		return err
+	}
+	if m.Kind != "deleted" {
+		b, err := w.ReadLocal(m.Path)
+		if err != nil {
+			return err
+		}
+		if err := setAside(filepath.Join(w.DropDir(id), filepath.FromSlash(m.Path))); err != nil {
+			return err
+		}
+		if err := writeCopies(w.DropDir(id), []store.Change{{Path: m.Path, Op: store.OpPut, Content: string(b)}}); err != nil {
+			return err
+		}
+	}
+	if m.Kind == "added" {
+		if err := os.Remove(lp); err != nil {
+			return err
+		}
+		w.removeEmptyParents(m.Path)
+		return nil
+	}
+	f, err := c.ReadFile(m.Path, id)
+	if err != nil {
+		return err
+	}
+	if sum([]byte(f.Content)) != w.State.Manifest[m.Path] {
+		return fmt.Errorf("the server returned a different text than the last sync")
+	}
+	if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
+		return err
+	}
+	return store.WriteFileAtomic(lp, []byte(f.Content))
 }
 
 // Forget removes a proposal from the mirror bookkeeping.

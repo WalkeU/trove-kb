@@ -31,13 +31,12 @@ import (
 func (e *Engine) Rebase(a auth.Actor, id string, changes []store.Change) (api.RebaseResp, error) {
 	ctx, cancel := gitCtx()
 	defer cancel()
-	var in *inspection
-	if changes != nil {
-		var err error
-		if in, _, err = e.reserveInspection(a, "rebase", id, changes); err != nil {
-			return api.RebaseResp{}, err
-		}
-		defer e.releaseInspection(a)
+	in, err := e.reserveRebase(a, id, changes)
+	if err != nil {
+		return api.RebaseResp{}, err
+	}
+	defer e.releaseInspection(a)
+	if in != nil {
 		if changes, err = e.storable(changes); err != nil {
 			return api.RebaseResp{}, err
 		}
@@ -51,6 +50,30 @@ func (e *Engine) Rebase(a auth.Actor, id string, changes []store.Change) (api.Re
 		return resp, newErr(KindInternal, "draft %s was created, but its diff failed: %v; rebase again to get it", np.ID, err)
 	}
 	return resp, nil
+}
+
+// reserveRebase takes the in-flight slot of the agent, because the diffs of
+// a rebase are as expensive as a check, and the quota for sent content. The
+// inspection is nil if the stored content is used: also when the proposal is
+// already superseded, so that a client that did not get the first answer can
+// simply send the same request again.
+func (e *Engine) reserveRebase(a auth.Actor, id string, changes []store.Change) (*inspection, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.expireLocked()
+	p, err := e.ownOpen(a, "rebase", id, "")
+	if err != nil {
+		return nil, err
+	}
+	if changes != nil && p.State != store.StateSuperseded {
+		in, _, err := e.reserveLocked(a, "rebase", id, changes)
+		return in, err
+	}
+	if err := e.idle(a, "rebase", id); err != nil {
+		return nil, err
+	}
+	e.inflight[a.Name] = true
+	return nil, nil
 }
 
 // storable applies the hard limits of a server-side draft to a whole change
@@ -286,6 +309,8 @@ func contentBytes(p *store.Proposal) int {
 // finishRebases completes a rebase that a crash interrupted between saving
 // the new draft and closing the old proposal. If the old draft was changed
 // after that (a failed save without a crash), it is the one that counts.
+// So it is if the new draft is empty: v0.2 carried nothing over, and the
+// content would be gone.
 func (e *Engine) finishRebases() error {
 	for _, np := range e.props {
 		old, ok := e.props[np.Supersedes]
@@ -293,7 +318,8 @@ func (e *Engine) finishRebases() error {
 			continue
 		}
 		drop, change := np, func(q *store.Proposal) { q.State = store.StateAborted }
-		if !old.UpdatedAt.After(np.UpdatedAt) {
+		empty := len(np.Changes)+len(np.Unresolved) == 0 && len(old.Changes)+len(old.Unresolved) > 0
+		if !empty && !old.UpdatedAt.After(np.UpdatedAt) {
 			drop, change = old, func(q *store.Proposal) { q.State, q.SupersededBy = store.StateSuperseded, np.ID }
 		}
 		if err := e.commitState(drop, change); err != nil {
@@ -322,9 +348,16 @@ func missing(open []store.Unresolved, changes []store.Change) []store.Unresolved
 // unresolvedFiles renders the unresolved files of a draft: what changed in
 // the knowledge base since the agent's version, and what the agent changed.
 func (e *Engine) unresolvedFiles(ctx context.Context, p *store.Proposal) ([]api.Unresolved, error) {
-	e.valSem <- struct{}{}
-	defer func() { <-e.valSem }()
 	out := []api.Unresolved{}
+	if len(p.Unresolved) == 0 {
+		return out, nil
+	}
+	select {
+	case e.valSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-e.valSem }()
 	for _, u := range p.Unresolved {
 		old, inOld, err := e.readAt(ctx, u.Base, u.Path)
 		if err != nil {

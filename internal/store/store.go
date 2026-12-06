@@ -339,9 +339,9 @@ func (s *Store) Save(p *Proposal) error {
 		if err := WriteFileAtomic(filepath.Join(s.archiveDir, name), data); err != nil {
 			return err
 		}
-		if err := os.Remove(filepath.Join(s.activeDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+		// The archive copy counts from here on. If the active file cannot be
+		// removed now (Windows: another program has it open), LoadAll does it.
+		_ = os.Remove(filepath.Join(s.activeDir, name))
 		syncDir(s.activeDir)
 		return nil
 	}

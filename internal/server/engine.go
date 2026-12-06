@@ -442,7 +442,7 @@ func (e *Engine) summary(ctx context.Context, p *store.Proposal, head string, vi
 	// A rebased proposal points to its successor draft; another agent's
 	// draft id is not shown to other agents (drafts stay hidden).
 	if t, ok := e.props[p.SupersededBy]; ok && viewer.Role == auth.RoleAgent &&
-		t.Agent != viewer.Name && t.State == store.StateDraft {
+		t.Agent != viewer.Name && unfinished(t) {
 		s.SupersededBy = ""
 	}
 	for _, u := range p.Unresolved {
@@ -524,6 +524,12 @@ func (e *Engine) visible(a auth.Actor, id string) (*store.Proposal, error) {
 	return nil, newErr(KindNotFound, "proposal not found")
 }
 
+// unfinished reports whether p is work that other agents must not see: a
+// draft, or a draft that lives on under a new id after a rebase.
+func unfinished(p *store.Proposal) bool {
+	return p.State == store.StateDraft || p.State == store.StateSuperseded && p.SubmittedAt.IsZero()
+}
+
 // readable returns the proposal if the viewer may read it (Get only).
 // Agents may read every proposal that has left the draft state, their
 // own in any state. A foreign draft is reported as not found so its
@@ -535,7 +541,7 @@ func (e *Engine) readable(a auth.Actor, id string) (*store.Proposal, error) {
 		return p, nil
 	}
 	if a.Role == auth.RoleAgent {
-		if p, ok := e.props[id]; ok && store.ValidID(id) && p.State != store.StateDraft {
+		if p, ok := e.props[id]; ok && store.ValidID(id) && !unfinished(p) {
 			return p, nil
 		}
 	}
@@ -998,7 +1004,7 @@ func (e *Engine) List(a auth.Actor, filter string, allAgents bool) ([]api.Summar
 	var list []*store.Proposal
 	for _, p := range e.props {
 		if a.Role == auth.RoleAgent && p.Agent != a.Name {
-			if !allAgents || p.State == store.StateDraft {
+			if !allAgents || unfinished(p) {
 				continue
 			}
 		}

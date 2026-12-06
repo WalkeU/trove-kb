@@ -231,3 +231,16 @@ func removeArchived(t *testing.T, ev *env, id string) {
 		t.Fatal(err)
 	}
 }
+
+// pauseScans takes every validation slot, so that requests stop before they
+// look at content, until the returned function is called.
+func (ev *env) pauseScans() (resume func()) {
+	for i := 0; i < cap(ev.e.valSem); i++ {
+		ev.e.valSem <- struct{}{}
+	}
+	return func() {
+		for i := 0; i < cap(ev.e.valSem); i++ {
+			<-ev.e.valSem
+		}
+	}
+}

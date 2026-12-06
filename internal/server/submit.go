@@ -111,6 +111,16 @@ func (e *Engine) inspect(ctx context.Context, a auth.Actor, event, id string, ch
 	return in, release, nil
 }
 
+// idle refuses a second expensive request of the same agent. Caller holds
+// the engine mutex.
+func (e *Engine) idle(a auth.Actor, event, id string) error {
+	if !e.inflight[a.Name] {
+		return nil
+	}
+	e.refused(a, event, id, "limit", "another submit, check or rebase in progress")
+	return newErr(KindLimit, "another submit, check or rebase of this agent is in progress; try again when it has finished")
+}
+
 func (e *Engine) releaseInspection(a auth.Actor) {
 	e.mu.Lock()
 	delete(e.inflight, a.Name)
@@ -123,13 +133,16 @@ func (e *Engine) reserveInspection(a auth.Actor, event, id string, changes []sto
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.expireLocked()
+	return e.reserveLocked(a, event, id, changes)
+}
+
+func (e *Engine) reserveLocked(a auth.Actor, event, id string, changes []store.Change) (*inspection, []store.Change, error) {
 	p, err := e.ownOpen(a, event, id, store.StateDraft)
 	if err != nil {
 		return nil, nil, err
 	}
-	if e.inflight[a.Name] {
-		e.refused(a, event, id, "limit", "another submit, check or rebase in progress")
-		return nil, nil, newErr(KindLimit, "another submit, check or rebase of this agent is in progress")
+	if err := e.idle(a, event, id); err != nil {
+		return nil, nil, err
 	}
 	if changes == nil {
 		changes = append([]store.Change(nil), p.Changes...)

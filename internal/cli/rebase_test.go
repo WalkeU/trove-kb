@@ -257,3 +257,106 @@ func TestRebaseInterruptedAndAborted(t *testing.T) {
 		t.Fatalf("saved copy: %q", got)
 	}
 }
+
+func (f *flow) onRebase(mode string) {
+	fault := func(r *http.Request) string {
+		if strings.HasSuffix(r.URL.Path, "/rebase") {
+			return mode
+		}
+		return ""
+	}
+	f.fault.Store(&fault)
+}
+
+// The second run meets the first request, which is still on its way. The
+// mirror was edited in between.
+func TestRebaseOvertaken(t *testing.T) {
+	f := newFlow(t, rebaseFiles())
+	f.localWork()
+	id := lastID(t, f.ok("begin", "topic"))
+	f.land()
+	f.onRebase("down")
+	f.fails(nil, "rebase", id)
+	f.write("runbooks/b.md", note("b", "mine, second thought"))
+	f.write("runbooks/z.md", note("z", "a new edit"))
+	f.onRebase("replay")
+	// z changed in the knowledge base too, and the server knows nothing
+	// about the edit: it must not vanish.
+	before := f.files()
+	f.fails([]string{"undo these edits first", "runbooks/z.md"}, "rebase", id)
+	f.want("after the refusal", before)
+	f.fault.Store(nil)
+	f.write("runbooks/z.md", note("z", "one"))
+	f.ok("rebase", id)
+	want := afterRebase()
+	want["runbooks/b.md"] = note("b", "mine, second thought")
+	f.want("after the rebase", want)
+	f.write("runbooks/a.md", note("a", "one\ntheirs\nmine"))
+	f.ok("submit")
+}
+
+// One run with the wrong server forgets the interrupted rebase, but the next
+// one still finds the new draft.
+func TestRebaseForgotten(t *testing.T) {
+	f := newFlow(t, rebaseFiles())
+	f.localWork()
+	id := lastID(t, f.ok("begin", "topic"))
+	f.land()
+	f.onRebase("lost")
+	f.fails(nil, "rebase", id)
+	gone := func(*http.Request) string { return "gone" }
+	f.fault.Store(&gone)
+	f.fails([]string{"not found"}, "rebase", id)
+	f.fault.Store(nil)
+	f.ok("rebase", id)
+	f.want("after the rebase", afterRebase())
+	if got := f.savedCopy(id, "runbooks/a.md"); got != note("a", "one\nmine") {
+		t.Fatalf("saved copy: %q", got)
+	}
+}
+
+// What is dropped must not come back with the next submit.
+func TestDropUndoesLocalChange(t *testing.T) {
+	f := newFlow(t, rebaseFiles())
+	f.localWork()
+	id := lastID(t, f.ok("begin", "topic"))
+	f.land()
+	f.ok("rebase", id)
+	f.write("runbooks/a.md", note("a", "half done"))
+	out := f.ok("drop", "runbooks/a.md", "runbooks/b.md", "runbooks/new/c.md")
+	f.has(out, "dropped 3 file(s)", "saved in")
+	f.want("after the drop", map[string]string{
+		"runbooks/a.md": note("a", "one\ntheirs"),
+		"runbooks/b.md": note("b", "one"),
+		"runbooks/z.md": note("z", "theirs"),
+	})
+	found := false
+	_ = filepath.WalkDir(filepath.Join(f.dir, ".trove", "dropped"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			found = found || string(b) == note("a", "half done")
+		}
+		return err
+	})
+	if !found {
+		t.Fatal("the dropped text was not saved")
+	}
+	d, err := f.e.Get(flowOwner, lastID(t, f.ok("submit")))
+	if err != nil || len(d.Changes) != 1 || d.Changes[0].Path != "runbooks/d.md" {
+		t.Fatalf("submitted: %v %+v", err, d.Files)
+	}
+}
+
+func TestRebaseRefusesOtherEncodings(t *testing.T) {
+	f := newFlow(t, rebaseFiles())
+	id := lastID(t, f.ok("begin", "topic"))
+	latin2 := note("b", "\xe1rv\xedz")
+	f.write("runbooks/b.md", latin2)
+	f.land()
+	for _, cmd := range [][]string{{"rebase", id}, {"submit"}, {"submit", "--dry-run"}} {
+		f.fails([]string{"runbooks/b.md is not valid UTF-8"}, cmd...)
+	}
+	if f.read("runbooks/b.md") != latin2 {
+		t.Fatal("the file was rewritten")
+	}
+}

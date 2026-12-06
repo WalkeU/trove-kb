@@ -3,7 +3,6 @@ package server
 import (
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"trove/internal/api"
@@ -301,25 +300,83 @@ func TestRebaseCrash(t *testing.T) {
 	}
 }
 
+// Parallel rebases never make two drafts, and an agent cannot take more than
+// one validation slot with them.
 func TestRebaseParallel(t *testing.T) {
 	ev := newEnv(t, nil, defaultFiles())
 	mine := ev.propose(agent1, "mine", put("notes/alpha.md", md("alpha", "mine")))
 	ev.apply(put("notes/alpha.md", md("alpha", "theirs")))
-	var wg sync.WaitGroup
-	ids := make([]string, 8)
+	resume := ev.pauseScans()
+	ids, errs := make([]string, 8), make([]error, 8)
+	done := make(chan int, 8)
 	for i := range ids {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
-			if r, err := ev.e.Rebase(agent1, mine.ID, nil); err == nil {
-				ids[i] = r.New.ID
-			}
+			r, err := ev.e.Rebase(agent1, mine.ID, nil)
+			ids[i], errs[i] = r.New.ID, err
+			done <- i
 		}()
 	}
-	wg.Wait()
-	for _, id := range ids {
-		if id == "" || id != ids[0] {
-			t.Fatalf("parallel rebases made different drafts: %v", ids)
+	for i := 0; i < 7; i++ { // one is waiting for its slot
+		wantKind(t, errs[<-done], KindLimit)
+	}
+	resume()
+	if i := <-done; errs[i] != nil || ev.rebase(mine.ID, nil).New.ID != ids[i] {
+		t.Fatalf("rebase: %v %q", errs[i], ids[i])
+	}
+}
+
+// A client that did not get the first answer sends its content again.
+func TestRebaseSentContentRepeated(t *testing.T) {
+	ev := newEnv(t, nil, defaultFiles())
+	d := ev.begin("cli")
+	local := []store.Change{put("notes/beta.md", md("beta", "mine"))}
+	ev.apply(put("notes/alpha.md", md("alpha", "theirs")))
+	r := ev.rebase(d.ID, local)
+	if r2 := ev.rebase(d.ID, local); r2.New.ID != r.New.ID || !reflect.DeepEqual(r2.Changes, r.Changes) {
+		t.Fatalf("second answer: %+v", r2)
+	}
+}
+
+// An unfinished draft stays hidden from other agents after a rebase.
+func TestRebasedDraftHidden(t *testing.T) {
+	ev := newEnv(t, nil, defaultFiles())
+	d := ev.begin("plan")
+	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/plan.md", Op: store.OpPut, Content: md("p", "p")}); err != nil {
+		t.Fatal(err)
+	}
+	ev.apply(put("notes/alpha.md", md("alpha", "theirs")))
+	ev.rebase(d.ID, nil)
+	_, err := ev.e.Get(agent2, d.ID)
+	wantKind(t, err, KindNotFound)
+	list, err := ev.e.List(agent2, "all", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list {
+		if s.Topic == "plan" {
+			t.Fatalf("agent2 sees %+v", s)
 		}
+	}
+	if _, err := ev.e.Get(agent1, d.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// v0.2 opened an empty draft and closed the old proposal afterwards. If it
+// crashed in between, the old one still has the only copy of the content.
+func TestRebaseCrashV02(t *testing.T) {
+	ev := newEnv(t, nil, defaultFiles())
+	mine := ev.propose(agent1, "mine", put("notes/alpha.md", md("alpha", "mine")))
+	ev.apply(put("notes/alpha.md", md("alpha", "theirs")))
+	np := &store.Proposal{ID: strings.Repeat("ab", 16), State: store.StateDraft, Topic: "mine", Agent: "agent1", Base: ev.head(), Supersedes: mine.ID, Changes: []store.Change{}, CreatedAt: ev.e.now()}
+	if err := ev.e.save(np); err != nil {
+		t.Fatal(err)
+	}
+	ev.reopen()
+	if ev.state(mine.ID) != store.StatePending || ev.state(np.ID) != store.StateAborted {
+		t.Fatalf("states: %s, %s", ev.state(mine.ID), ev.state(np.ID))
+	}
+	if r := ev.rebase(mine.ID, nil); len(r.Unresolved) != 1 || !strings.Contains(r.Unresolved[0].Content, "mine") {
+		t.Fatalf("rebase: %+v", r)
 	}
 }

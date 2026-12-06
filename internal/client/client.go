@@ -227,6 +227,10 @@ func (c *Client) Abort(id string) (api.Summary, error) {
 func (c *Client) Rebase(id string, changes []store.Change) (api.RebaseResp, error) {
 	var r api.RebaseResp
 	err := c.call("POST", pid(id)+"/rebase", nil, api.RebaseReq{Changes: changes}, &r)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusConflict && strings.Contains(ae.Message, "expected pending") {
+		return r, fmt.Errorf("the server is older than this trove client and cannot rebase a draft; update the server: %w", err)
+	}
 	return r, err
 }
 

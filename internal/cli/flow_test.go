@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"log"
 	"net/http"
@@ -31,6 +32,8 @@ type flow struct {
 	dir string
 	// fault breaks requests: "down" fails before the server does anything,
 	// "lost" lets it work and drops the answer.
+	// "gone" answers 404 like another server would, "replay" is a request
+	// that failed as "down" and reaches the server now, just before this one.
 	fault atomic.Pointer[func(r *http.Request) string]
 }
 
@@ -81,17 +84,30 @@ func newFlow(t *testing.T, files map[string]string) *flow {
 	}
 	f := &flow{t: t, e: e, dir: t.TempDir()}
 	h := server.NewHandler(e, keys, log.New(io.Discard, "", 0))
+	var late *http.Request
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mode := ""
 		if fault := f.fault.Load(); fault != nil {
 			mode = (*fault)(r)
 		}
 		switch mode {
+		case "replay":
+			h.ServeHTTP(httptest.NewRecorder(), late)
+			fallthrough
 		case "":
 			h.ServeHTTP(w, r)
 			return
+		case "gone":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"error":"proposal not found"}`)
+			return
 		case "lost":
 			h.ServeHTTP(httptest.NewRecorder(), r)
+		case "down":
+			body, _ := io.ReadAll(r.Body)
+			late = r.Clone(context.Background())
+			late.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		panic(http.ErrAbortHandler)
 	}))
