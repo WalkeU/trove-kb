@@ -106,9 +106,24 @@ func (e *Engine) checkWrite(c store.Change) error {
 // drafts are stored on disk: secrets and characters that are never allowed.
 // It runs in a validation slot and must not be called with the engine mutex
 // held. The findings go to the agent only, the security log gets no text.
-func (e *Engine) scanWrites(a auth.Actor, event, id string, changes []store.Change) error {
-	e.valSem <- struct{}{}
-	defer func() { <-e.valSem }()
+func (e *Engine) scanWrites(ctx context.Context, a auth.Actor, event, id string, changes []store.Change) error {
+	// Parallel writes of one agent wait for each other here, so that they
+	// never take more than one slot from the others.
+	e.mu.Lock()
+	turn, ok := e.writing[a.Name]
+	if !ok {
+		turn = make(chan struct{}, 1)
+		e.writing[a.Name] = turn
+	}
+	e.mu.Unlock()
+	for _, sem := range []chan struct{}{turn, e.valSem} {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return newErr(KindLimit, "the server is busy, nothing was saved; try again")
+		}
+	}
 	rules := e.ruleSet()
 	var found []string
 	for _, c := range changes {
@@ -167,7 +182,7 @@ func (e *Engine) WriteChange(a auth.Actor, id string, req api.ChangeReq) (api.Ch
 	// Like a submit does. Before the scan, so that what was scanned is what
 	// is stored.
 	c.Content = validate.StripBOM(c.Content)
-	if err := e.scanWrites(a, "write", id, []store.Change{c}); err != nil {
+	if err := e.scanWrites(ctx, a, "write", id, []store.Change{c}); err != nil {
 		return api.ChangeResp{}, err
 	}
 	resp, err := e.saveWrite(ctx, a, id, req, cur, c)

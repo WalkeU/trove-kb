@@ -40,7 +40,7 @@ func (e *Engine) Rebase(a auth.Actor, id string, changes []store.Change) (api.Re
 		if changes, err = e.storable(changes); err != nil {
 			return api.RebaseResp{}, err
 		}
-		if err = e.scanWrites(a, "rebase", id, changes); err != nil {
+		if err = e.scanWrites(ctx, a, "rebase", id, changes); err != nil {
 			return api.RebaseResp{}, err
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -166,22 +165,28 @@ func TestWriteScanOutsideMutex(t *testing.T) {
 	ev.wantNowhere("late write")
 }
 
+// Parallel writes all arrive, and wait for one validation slot together.
 func TestWriteParallel(t *testing.T) {
 	ev := newEnv(t, nil, defaultFiles())
 	d := ev.begin("t")
-	var wg sync.WaitGroup
-	errs := make([]error, 8)
-	for i := range errs {
-		wg.Add(1)
+	turn := make(chan struct{}, 1)
+	turn <- struct{}{}
+	ev.e.writing["agent1"] = turn
+	errs := make(chan error, 8)
+	for i := 0; i < cap(errs); i++ {
 		go func() {
-			defer wg.Done()
 			p := "notes/p" + string(rune('a'+i)) + ".md"
-			_, errs[i] = ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: p, Op: store.OpPut, Content: md("p", p)})
+			_, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: p, Op: store.OpPut, Content: md("p", p)})
+			errs <- err
 		}()
 	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
+	time.Sleep(50 * time.Millisecond)
+	if n := len(ev.e.valSem); n != 0 {
+		t.Fatalf("%d slots taken by waiting writes", n)
+	}
+	<-turn
+	for i := 0; i < cap(errs); i++ {
+		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
 	}
