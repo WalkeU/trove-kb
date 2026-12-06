@@ -457,7 +457,7 @@ func TestServerSideDraft(t *testing.T) {
 	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/new.md", Op: "put", Content: md("n", "x")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/beta.md", Op: "delete"}); err != nil {
+	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/beta.md", Op: "delete", Version: ev.read("notes/beta.md", d.ID).Version}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := ev.e.WriteChange(agent2, d.ID, api.ChangeReq{Path: "notes/x.md", Op: "put", Content: md("n", "x")})

@@ -4,6 +4,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -181,11 +182,15 @@ func (c *Client) Begin(req api.BeginReq) (api.Summary, error) {
 	return s, err
 }
 
-// WriteChange writes or deletes one file in a server-side draft.
-func (c *Client) WriteChange(id string, req api.ChangeReq) (api.Summary, error) {
-	var s api.Summary
-	err := c.call("POST", pid(id)+"/changes", nil, req, &s)
-	return s, err
+// WriteChange changes one file in a server-side draft.
+func (c *Client) WriteChange(id string, req api.ChangeReq) (api.ChangeResp, error) {
+	var r api.ChangeResp
+	err := c.call("POST", pid(id)+"/changes", nil, req, &r)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && strings.Contains(ae.Message, "unknown field") {
+		return r, fmt.Errorf("nothing was saved: the server is older than this trove client and does not check file versions; update the server first")
+	}
+	return r, err
 }
 
 // Submit freezes a draft. nil changes means "use the server-side draft".
