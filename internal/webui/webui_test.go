@@ -25,6 +25,7 @@ func TestAssetsServedWithHeaders(t *testing.T) {
 		"/ui/render.js":            "text/javascript; charset=utf-8",
 		"/ui/review.js":            "text/javascript; charset=utf-8",
 		"/ui/changes.js":           "text/javascript; charset=utf-8",
+		"/ui/stats.js":             "text/javascript; charset=utf-8",
 		"/ui/app.css":              "text/css; charset=utf-8",
 		"/ui/favicon.svg":          "image/svg+xml",
 		"/ui/apple-touch-icon.png": "image/png",
@@ -181,7 +182,7 @@ func TestScriptsAvoidDangerousSinks(t *testing.T) {
 		"createContextualFragment", "DOMParser", "javascript:", "window.open", ".src =", "setTimeout(\"", "setInterval(\"",
 		"http://", "https://", "import(",
 	}
-	for _, name := range []string{"app.js", "md.js", "render.js", "review.js", "changes.js"} {
+	for _, name := range []string{"app.js", "md.js", "render.js", "review.js", "changes.js", "stats.js"} {
 		src := read(t, name)
 		code := stripComments(src)
 		for _, b := range banned {
@@ -199,7 +200,7 @@ func TestHrefAssignmentsAreSanitized(t *testing.T) {
 	re := regexp.MustCompile(`\.href\s*=\s*([^;]+);`)
 	allowed := []string{"readHref(", "res.url", `"#/review/" + encodeURIComponent(`, `"#/review"`, "historyHref("}
 	n := 0
-	for _, name := range []string{"app.js", "render.js", "md.js", "review.js", "changes.js"} {
+	for _, name := range []string{"app.js", "render.js", "md.js", "review.js", "changes.js", "stats.js"} {
 		for _, m := range re.FindAllStringSubmatch(stripComments(read(t, name)), -1) {
 			n++
 			ok := false

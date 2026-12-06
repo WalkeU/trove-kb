@@ -352,6 +352,80 @@ a.external::after { content: " \2197"; font-size: 0.8em; }
   white-space: nowrap;
 }
 
+/* ---- home: statistics ---- */
+
+:root {
+  --hm-0: var(--line);
+  --hm-1: #c9983f;
+  --hm-2: #a8761a;
+  --hm-3: #7d5100;
+  --hm-4: #4a2f00;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hm-1: #7a5518;
+    --hm-2: #ab7a22;
+    --hm-3: #e0a63a;
+    --hm-4: #ffdc94;
+  }
+}
+
+/* The block answers to its own width: the tree takes a part of the page. */
+.stats {
+  container-type: inline-size;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 14px 16px;
+}
+.home-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; margin: 0 0 14px; }
+.home-head h1 { margin-bottom: 0; }
+.stats p { margin: 0; }
+.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 16px; margin: 0; }
+.stat dd { margin: 0; }
+.stat-k, .stat-note { font-size: 13px; color: var(--muted); }
+.stat-v { white-space: nowrap; font-size: 26px; font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; }
+
+.activity { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.activity-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 13px; }
+.activity-head h2 { font-size: 15px; margin: 0; }
+.activity-day { display: inline-flex; gap: 8px; }
+.hm { display: flex; margin: 6px 0 8px; }
+.hm-week { flex: 0 1 14px; min-width: 0; }
+.hm-names { flex: none; width: 34px; }
+.hm-month, .hm-name { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.hm-month { height: 16px; line-height: 16px; width: 0; }
+.hm-name { height: 14px; line-height: 14px; }
+/* The padding is the gap between the days and part of the hover target. */
+.hm-day { display: block; height: 14px; padding: 1px; }
+.hm-day::before { content: ""; display: block; height: 100%; border-radius: 2px; }
+.hm-0::before { background: var(--hm-0); }
+.hm-1::before { background: var(--hm-1); }
+.hm-2::before { background: var(--hm-2); }
+.hm-3::before { background: var(--hm-3); }
+.hm-4::before { background: var(--hm-4); }
+.hm .hm-day:hover::before { outline: 2px solid var(--text); }
+.activity-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; font-size: 12px; color: var(--muted); }
+.hm-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.hm-key { display: inline-flex; align-items: center; gap: 4px; }
+.hm-key .hm-day { width: 14px; }
+.hm-table summary { cursor: pointer; }
+.hm-table[open] { flex-basis: 100%; }
+.hm-scroll { max-height: 220px; overflow: auto; margin-top: 6px; }
+.hm-scroll table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.hm-scroll th, .hm-scroll td { padding: 2px 20px 2px 0; text-align: left; border-bottom: 1px solid var(--line); }
+.hm-scroll td + td, .hm-scroll th + th { text-align: right; padding-right: 8px; }
+.hm-narrow-only { display: none; }
+.stats .chips { margin: 12px 0 0; }
+.stats .chip { background: var(--bg); }
+
+@container (max-width: 640px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-old, .hm-wide-only { display: none; }
+  .hm-narrow-only { display: inline; }
+}
+
 /* ---- search ---- */
 
 .hit { margin: 12px 0; }

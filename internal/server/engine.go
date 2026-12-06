@@ -103,6 +103,9 @@ type Engine struct {
 	cacheMu   sync.Mutex
 	treeCache map[string]map[string]gitrepo.Entry
 
+	statsMu sync.Mutex // serializes Stats
+	stats   statsCache
+
 	// StartupWarnings are problems found at startup that did not stop it.
 	StartupWarnings []string
 }

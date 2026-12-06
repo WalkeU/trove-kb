@@ -96,6 +96,7 @@ func NewHandler(e *Engine, keys *auth.Keyring, logger *log.Logger) *Handler {
 	m.HandleFunc("POST /v1/folders/rename", h.folderRename)
 	m.HandleFunc("GET /v1/about", h.about)
 	m.HandleFunc("GET /v1/history", h.history)
+	m.HandleFunc("GET /v1/stats", h.stats)
 	return h
 }
 
@@ -313,6 +314,15 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) about(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.e.About())
+}
+
+func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
+	res, err := h.e.Stats(actorOf(r))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) history(w http.ResponseWriter, r *http.Request) {
