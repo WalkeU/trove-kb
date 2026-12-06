@@ -207,7 +207,8 @@ func (e *Engine) inspectedSummary(ctx context.Context, a auth.Actor, in *inspect
 }
 
 // Submit freezes a draft into a pending proposal with a digest. If
-// changes is nil the server-side draft content is used.
+// changes is nil the server-side draft content is used. A stale draft is
+// refused: nobody could approve it. It stays a draft, to be rebased.
 func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Summary, error) {
 	ctx, cancel := gitCtx()
 	defer cancel()
@@ -223,6 +224,21 @@ func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Su
 		return api.Summary{}, newErr(KindConflict, "the draft changed during submit; submit again")
 	}
 	p, res := in.p, in.res
+	// Against the HEAD of this moment: an approval may have moved it during
+	// the validation. Reported before the other problems, because the rebase
+	// comes first.
+	head, err := e.repo.Head(ctx)
+	if err != nil {
+		return api.Summary{}, newErr(KindInternal, "%v", err)
+	}
+	stale, err := e.staleness(ctx, in.q, head)
+	if err != nil {
+		return api.Summary{}, newErr(KindInternal, "%v", err)
+	}
+	if len(stale) > 0 {
+		return api.Summary{}, &Error{Kind: KindConflict, Details: stale, Msg: fmt.Sprintf(
+			"the draft is stale, the files below changed in the knowledge base since its base; nothing was submitted, the draft is kept. Next step: rebase it (trove rebase %s, or trove_rebase), make your change on the current text of these files, submit the new draft", id)}
+	}
 	if !res.OK() {
 		e.refused(a, "submit", id, "rejected", res.Errors[0])
 		return api.Summary{}, &Error{Kind: KindInvalid, Msg: "validation failed", Details: res.Errors}
@@ -244,14 +260,14 @@ func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Su
 		digest := p.Digest
 		e.mu.Unlock()
 		// The same checks and the same commit path as a manual approval.
-		// A refusal (for example a stale proposal) leaves it pending for
-		// the owner; the submit itself still succeeded.
+		// A refusal (for example another approval came in between) leaves
+		// it pending for the owner; the submit itself still succeeded.
 		_, aerr := e.Approve(AutoApprover, id, digest)
 		e.mu.Lock()
 		if aerr != nil {
 			e.logEvent(AutoApprover, "auto-approve", id, "failed", safe.Line(aerr.Error(), 300))
 		}
 	}
-	head, _ := e.repo.Head(ctx)
+	head, _ = e.repo.Head(ctx)
 	return e.summary(ctx, p, head, a)
 }
