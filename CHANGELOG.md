@@ -1,6 +1,7 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-06 - Accepting a proposal in the web UI now returns to the approvals list with a confirmation; on an error the proposal stays open
 - 2026-12-04 release v0.2.2
 - 2026-12-04 - Changed the license copyright holder to Walke Gábor
 - 2026-12-02 release v0.2.1
