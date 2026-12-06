@@ -499,15 +499,22 @@ func (r *Repo) HistoryBlobs(ctx context.Context, commit string, maxSize int64, f
 		}
 		want = append(want, objs[i])
 	}
-	if len(want) == 0 {
+	ids := make([]string, len(want))
+	for i, o := range want {
+		ids[i] = o.id
+	}
+	return r.ReadBlobs(ctx, ids, func(i int, content []byte) error { return fn(want[i].path, content) })
+}
+
+// ReadBlobs calls fn with the content of every blob in ids, in order, one
+// at a time, reading them through one "cat-file --batch" process. A non-nil
+// error from fn stops the walk.
+func (r *Repo) ReadBlobs(ctx context.Context, ids []string, fn func(i int, content []byte) error) error {
+	if len(ids) == 0 {
 		return nil
 	}
-	var ids bytes.Buffer
-	for _, o := range want {
-		ids.WriteString(o.id + "\n")
-	}
 	cmd := r.command(ctx, nil, "cat-file", "--batch")
-	cmd.Stdin = &ids
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	stdout, err := cmd.StdoutPipe()
@@ -519,7 +526,7 @@ func (r *Repo) HistoryBlobs(ctx context.Context, commit string, maxSize int64, f
 	}
 	rd := bufio.NewReader(stdout)
 	var ferr error
-	for _, o := range want {
+	for i := range ids {
 		header, err := rd.ReadString('\n')
 		if err != nil {
 			ferr = fmt.Errorf("cat-file --batch: %v", err)
@@ -537,7 +544,7 @@ func (r *Repo) HistoryBlobs(ctx context.Context, commit string, maxSize int64, f
 			ferr = fmt.Errorf("cat-file --batch: %v", err)
 			break
 		}
-		if err := fn(o.path, buf[:size]); err != nil {
+		if err := fn(i, buf[:size]); err != nil {
 			ferr = err
 			break
 		}
@@ -565,6 +572,27 @@ type Commit struct {
 type FileStatus struct {
 	Status string
 	Path   string
+}
+
+// LogMessages returns the time and message of every commit reachable from
+// commit, newest first. It computes no diffs (ID and Files stay empty), so
+// it is cheap even for a long history.
+func (r *Repo) LogMessages(ctx context.Context, commit string) ([]Commit, error) {
+	// A commit message cannot contain NUL, so -z separates the records.
+	out, err := r.run(ctx, nil, nil, "log", "-z", "--format=%ct%n%B", commit)
+	if err != nil {
+		return nil, err
+	}
+	var res []Commit
+	for _, rec := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		ts, msg, _ := strings.Cut(rec, "\n")
+		sec, err := strconv.ParseInt(ts, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("unexpected log output")
+		}
+		res = append(res, Commit{Time: time.Unix(sec, 0).UTC(), Message: msg})
+	}
+	return res, nil
 }
 
 // Log returns at most limit commits reachable from main, newest first.

@@ -233,6 +233,36 @@ type HistoryEntry struct {
 	Files     []HistoryFile `json:"files,omitempty"`
 }
 
+// StatsFile names one file in StatsResp.
+type StatsFile struct {
+	Path  string `json:"path"`
+	Words int    `json:"words"`
+}
+
+// StatsAgent is an agent with its number of applied proposals.
+type StatsAgent struct {
+	Name    string `json:"name"`
+	Changes int    `json:"changes"`
+}
+
+// StatsResp is returned by GET /v1/stats: figures about the files at HEAD
+// and about the main history.
+type StatsResp struct {
+	Commit     string     `json:"commit"`
+	Files      int        `json:"files"`
+	Words      int        `json:"words"`
+	Characters int        `json:"characters"`
+	Lines      int        `json:"lines"`
+	Longest    *StatsFile `json:"longest,omitempty"`
+	// Changes is the number of commits, First the time of the oldest one.
+	Changes int       `json:"changes"`
+	First   time.Time `json:"first"`
+	// Activity holds the commit times (Unix seconds) of about the last year.
+	// Times instead of daily counts: the browser knows its own time zone.
+	Activity []int64     `json:"activity"`
+	TopAgent *StatsAgent `json:"top_agent,omitempty"`
+}
+
 // HistoryResp is returned by GET /v1/history, newest first.
 type HistoryResp struct {
 	Entries   []HistoryEntry `json:"entries"`

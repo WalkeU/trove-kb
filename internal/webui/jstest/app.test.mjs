@@ -118,6 +118,10 @@ globalThis.setInterval = () => 0;
 // ---- fake server ----
 const ID = "a".repeat(32);
 const COMMIT = "c0ffee".repeat(6) + "c0ff";
+const STATS = {
+  commit: COMMIT, files: 1, words: 12000, characters: 70000, lines: 900, changes: 2, first: "2026-01-01T00:00:00Z",
+  longest: { path: "INDEX.md", words: 12000 }, activity: [Math.floor(Date.now() / 1000)], top_agent: { name: "laptop", changes: 1 },
+};
 const server = { calls: [], routes: {} };
 const fail = (status, error) => ({ status, body: { error } });
 const netError = () => { throw new TypeError("failed to fetch"); };
@@ -134,6 +138,7 @@ function reset(routes = {}) {
     "GET ../v1/status": () => ({ body: { role: "approver", actor: "owner", pending: open.length } }),
     "GET ../v1/settings": () => ({ body: { diff_view: "unified" } }),
     "GET ../v1/about": () => ({ body: { version: "1.2.3", changelog: "" } }),
+    "GET ../v1/stats": () => ({ body: STATS }),
     "GET ../v1/tree": () => ({ body: { commit: COMMIT, files: ["INDEX.md"] } }),
     "GET ../v1/proposals?state=pending": () => ({ body: open }),
     ["GET ../v1/proposals/" + ID + "/review"]: () => ({ body: review }),
@@ -238,4 +243,38 @@ test("leaving the page while the approval runs is not undone", async () => {
   assert.equal(hash, "#/about");
   assert.match(view(), /About Trove/);
   assert.equal($("pending-count").textContent, "", "the counter is refreshed");
+});
+
+test("the home page shows the statistics and keeps the index link", async () => {
+  reset();
+  await go("#/about");
+  await go("#/");
+  assert.deepEqual(find($("view"), "dt").map((n) => n.textContent), ["Files", "Words", "Characters", "Changes"]);
+  assert.deepEqual(find($("view"), "dd.stat-v").map((n) => n.textContent), [1, 12000, 70000, 2].map((n) => n.toLocaleString()));
+  assert.match(view(), /1 h to read/);
+  const links = find($("view"), "a").map((a) => a.href);
+  assert.deepEqual(links, ["#/read/INDEX.md", "#/read/INDEX.md"], "the index link and the longest file");
+});
+
+test("the home page works while the statistics load and when they fail", async () => {
+  let finish;
+  reset({ "GET ../v1/stats": () => new Promise((r) => { finish = () => r(fail(500, "internal error")); }) });
+  await go("#/about");
+  await go("#/");
+  assert.match(view(), /Open INDEX\.md/);
+  finish();
+  await settle();
+  assert.match(view(), /Open INDEX\.md.*The statistics could not be loaded: internal error/);
+  assert.equal(hash, "#/");
+});
+
+test("statistics that arrive after leaving the home page are dropped", async () => {
+  let finish;
+  reset({ "GET ../v1/stats": () => new Promise((r) => { finish = () => r({ body: STATS }); }) });
+  await go("#/about");
+  await go("#/");
+  await go("#/review");
+  finish();
+  await settle();
+  assert.match(view(), /^Pending proposals/);
 });

@@ -51,6 +51,7 @@ Short technical design. The requirements live in the project plan; this file rec
 | `POST /proposals/{id}/approve` (`digest` required), `/reject` | approver | |
 | `POST /import?mode=tar|bundle` | approver | one-time bootstrap, only into an empty repo |
 | `GET /audit/verify` | approver | |
+| `GET /stats` | approver | counts of the files at HEAD, commit times of the last year (home page) |
 
 Outside `/v1`: `GET /healthz` (no token), `GET /ui/...` (static UI) and browser authentication under `/auth/`. The API accepts bearer tokens or owner browser cookies; cookie mutations require CSRF and Origin checks. All responses carry `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cache-Control: no-store` and same-origin COOP/CORP; API responses also `Content-Security-Policy: default-src 'none'; ...; sandbox`. No CORS headers.
 
@@ -66,6 +67,7 @@ Outside `/v1`: `GET /healthz` (no token), `GET /ui/...` (static UI) and browser 
 - `GET /auth/session` restores UI state. `POST /auth/logout`, `/auth/logout-all` and `/auth/password` revoke persisted families. Password changes require the current password and revoke every family. The Account page exposes these operations; the UI also logs out after 30 minutes idle.
 - Existing bearer API auth remains for agents/readers and non-decision owner operations. Once browser credentials exist, approver bearer requests to `/approve` and `/reject` are refused, closing the old direct decision path. A configured browser-auth state load failure stops production startup.
 - Recovery is a trusted local console operation: stop the instance, move `browser-auth.json` out of data, start and bootstrap with the offline owner token. Rebuilds do not reset credentials. Password authentication does not enforce human presence when an agent controls an authenticated browser; that browser remains a trust boundary.
+- Home page statistics: `GET /v1/stats` (owner only, like the history its activity comes from) is computed outside the engine mutex, one computation at a time, and cached until HEAD moves. Word, character and line counts are cached per blob id, so after an approval only the changed files are read; the history part is one `git log` without diffs. The server sends commit times, the browser groups them into days in its own time zone.
 - Markdown parsing, safe DOM construction, link policy, CSP, full diffs and proposal digest verification remain as before. Editing is still outside this phase.
 
 ## Formats

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed static/index.html static/app.css static/app.js static/md.js static/render.js static/review.js static/changes.js static/favicon.svg static/apple-touch-icon.png
+//go:embed static/index.html static/app.css static/app.js static/md.js static/render.js static/review.js static/changes.js static/stats.js static/favicon.svg static/apple-touch-icon.png
 var files embed.FS
 
 // Prefix is the URL path the UI is served under.
@@ -31,6 +31,7 @@ var assets = map[string]struct{ file, ctype string }{
 	"render.js":            {"static/render.js", "text/javascript; charset=utf-8"},
 	"review.js":            {"static/review.js", "text/javascript; charset=utf-8"},
 	"changes.js":           {"static/changes.js", "text/javascript; charset=utf-8"},
+	"stats.js":             {"static/stats.js", "text/javascript; charset=utf-8"},
 	"favicon.svg":          {"static/favicon.svg", "image/svg+xml"},
 	"apple-touch-icon.png": {"static/apple-touch-icon.png", "image/png"},
 }
