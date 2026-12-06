@@ -232,10 +232,15 @@ func (r *Rules) Secrets(content string) []string {
 		out = append(out, fmt.Sprintf("line %d: private key block", line))
 	}
 	// One level of base64 unwrapping.
-	for _, m := range base64Run.FindAllString(norm, -1) {
-		if dec := decodeAny(m); printable(dec) {
+	line, pos := 1, 0
+	for _, loc := range base64Run.FindAllStringIndex(norm, -1) {
+		line += strings.Count(norm[pos:loc[0]], "\n")
+		pos = loc[0]
+		if dec := decodeAny(norm[loc[0]:loc[1]]); printable(dec) {
 			for _, f := range r.scanLines(string(dec), "base64-encoded ") {
-				out = append(out, f+" (in "+safe.Line(m[:16], 16)+"...)")
+				// The line of the block, not the one inside the decoded text.
+				_, name, _ := strings.Cut(f, ": ")
+				out = append(out, fmt.Sprintf("line %d: %s", line, name))
 			}
 		}
 	}

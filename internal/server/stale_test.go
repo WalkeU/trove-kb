@@ -68,9 +68,7 @@ func TestSubmitStaleDuringValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := ev.storedDraft(d.ID)
-	for i := 0; i < cap(ev.e.valSem); i++ {
-		ev.e.valSem <- struct{}{}
-	}
+	resume := ev.pauseScans()
 	done := make(chan error, 1)
 	go func() {
 		_, err := ev.e.Submit(agent1, d.ID, nil)
@@ -84,8 +82,6 @@ func TestSubmitStaleDuringValidation(t *testing.T) {
 	if _, err := ev.e.Approve(owner, theirs.ID, theirs.Digest); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < cap(ev.e.valSem); i++ {
-		<-ev.e.valSem
-	}
+	resume()
 	ev.wantStale(d.ID, <-done, before, "notes/alpha.md")
 }

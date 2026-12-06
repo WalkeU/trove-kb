@@ -113,6 +113,9 @@ type ChangeResp struct {
 	// a delete, and after an edit that was sent without a version: such an
 	// agent may not have seen the rest of the file.
 	Version string `json:"version,omitempty"`
+	// Problems is what a submit would refuse about this file (frontmatter).
+	// The file is saved anyway.
+	Problems []string `json:"problems,omitempty"`
 }
 
 // SubmitReq freezes (or, for a check, only validates) a draft. If Changes is nil, the server-side draft
