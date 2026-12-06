@@ -43,10 +43,10 @@ Short technical design. The requirements live in the project plan; this file rec
 | `GET /tree`, `GET /file?path=` (returns the blob `version`), `GET /search?q=`, `GET /instructions` | all | read |
 | `GET /status` | all | head, counts, visible proposals |
 | `POST /proposals` | agent | begin (draft) |
-| `POST /proposals/{id}/changes` | agent (own draft) | server-side put/edit/delete (MCP); put and delete of an existing file need the `version` read (409 otherwise, nothing saved); `GET /file?draft=id` is own-draft only |
+| `POST /proposals/{id}/changes` | agent (own draft) | server-side put/edit/delete (MCP), drop (take a file out of the draft); put and delete of an existing file need the `version` read (409 otherwise, nothing saved); `GET /file?draft=id` is own-draft only |
 | `POST /proposals/{id}/submit` | agent (own) | freeze, validate, digest |
 | `POST /proposals/{id}/check` | agent (own draft) | same body and validation as submit, changes nothing |
-| `POST /proposals/{id}/abort`, `POST /proposals/{id}/rebase` | agent (own) | |
+| `POST /proposals/{id}/abort`, `POST /proposals/{id}/rebase` | agent (own) | rebase: stale pending or old-base draft; body may carry `changes` |
 | `GET /proposals`, `GET /proposals/{id}` | agent (own, plus other agents' non-draft with `?agents=all` on the list), approver (all) | read-only; other agents' drafts are "not found"; any other `agents` value is 400; reads are not audited |
 | `GET /proposals/{id}/review` | approver | diff, warnings, digest |
 | `POST /proposals/{id}/approve` (`digest` required), `/reject` | approver | |
@@ -73,7 +73,7 @@ Outside `/v1`: `GET /healthz` (no token), `GET /ui/...` (static UI) and browser 
 
 ## Formats
 
-Proposal (`proposals/<id>.json`): `id, state, topic, agent, scope[], base, supersedes, superseded_by, changes[{path, op: put|delete, content}], digest, warnings[], created_at, submitted_at, updated_at, applied_commit, decided_by, reason`.
+Proposal (`proposals/<id>.json`): `id, state, topic, agent, scope[], base, supersedes, superseded_by, changes[{path, op: put|delete, content}], unresolved[{path, op, content, base}] (drafts only, not in the digest), digest, warnings[], created_at, submitted_at, updated_at, applied_commit, decided_by, reason`.
 
 Digest: SHA-256 over a canonical byte stream: `trove-proposal-v1`, base, agent, topic, supersedes, then every change sorted by path (`op`, `path`, length, content). Paths cannot contain newlines, so the stream is unambiguous.
 
@@ -83,7 +83,7 @@ Commit trailers: `Trove-Proposal`, `Trove-Digest`, `Trove-Agent`, `Trove-Approve
 
 ## State machine
 
-`draft -> pending | aborted | expired`, `pending -> applied | rejected | aborted | expired | superseded`. Terminal states move the file to `archive/`. `ready`/`stale` and overlap warnings are computed on every read from the git trees (base vs HEAD blob ids per touched path), so they are always current after a HEAD change.
+`draft -> pending | aborted | expired | superseded`, `pending -> applied | rejected | aborted | expired | superseded`. Terminal states move the file to `archive/`. `ready`/`stale` and overlap warnings are computed on every read from the git trees (base vs HEAD blob ids per touched path), so they are always current after a HEAD change.
 
 ## Approve (one mutex, one process)
 
@@ -94,7 +94,7 @@ Role check, state `pending`, digest equal (constant time), digest recomputed fro
 1. Trailer names are `Trove-Proposal`/`Trove-Digest` (the plan section mentions `KB-*`; the task asked for `Trove-*`).
 2. No working copy: the "temporary working copy" is a temporary git index plus plumbing. Nothing on disk can be contaminated between check and apply.
 3. `draft` is an explicit state. Drafts count toward the per-agent and total limits (queue flooding protection) and expire like pending ones.
-4. Rebase only for `pending` and `stale` proposals; the old one becomes `superseded` immediately and a new draft is created at HEAD.
+4. Rebase only for stale `pending` proposals and for own drafts with a base older than HEAD; the old one becomes `superseded` immediately and a new draft is created at HEAD.
 5. "Out of topic folder" warning: if `begin --scope` was given, touching a path outside it warns; without scope, touching more than one top-level folder warns.
 6. TOTP approval channel (channel 2) and notifications are not built (plan lists them as later work).
 7. Invalid tokens are logged to stderr only; role violations by valid tokens go to the audit log (keeps the log from being flooded by anonymous requests).
@@ -132,3 +132,5 @@ Role check, state `pending`, digest equal (constant time), digest recomputed fro
 - Lost update fix: `GET /file` and `trove_read` return `version` (git blob id of the returned content, also through a draft). `POST /proposals/{id}/changes` has put, edit and delete; put or delete of a file that exists in the draft view must carry the `version` it was made from. A missing or different version is 409, nothing is saved, and the message does not contain the current version, so the agent has to read again. A new file needs no version; a second write to the same file uses the version the previous write returned.
 - `trove_edit` (`old_text`, `new_text`, optional `version`) replaces one exact, unique match; quota is charged for the whole file. The CLI is unchanged (`trove submit` uses the synced commit as base). Old `trove mcp` can read and create new files on a new server but is refused for existing files; new `trove mcp` refuses an old server.
 - `POST /proposals/{id}/check` (MCP `trove_check`, `trove submit --dry-run`) takes the submit body and runs the submit validation, but changes nothing: no state change, no audit line. It returns `ok`, `errors`, `summary` (`warnings`, `status` ready or stale, `stale_files`, `overlap_count`) and `files` with the escaped diff against the base and the untrusted-data `notice`. Content sent with a check is charged to the daily byte quota like a submit; checking the server-side draft is free. One submit or check per agent at a time, and the same 4 validation slots, outside the engine mutex.
+- Rebase carries over only files nothing touched since the old base. A stale file is never carried over (it would revert what was approved meanwhile); it is stored in the new draft as `unresolved` (`path, op, content, base`) and the answer gives the reason, the knowledge base diff, the agent's own diff and its old version. A file whose proposed content the knowledge base already holds is only listed. No line-level merging.
+- While a draft has `unresolved` files, check reports them as errors and submit refuses it, so the digest never has to cover them. Each is cleared by a new write, edit or delete, or by `drop` (`trove_drop`, `trove drop <path>`, `drop` operation of `/changes`), which removes the file from the draft and leaves the knowledge base file. Rebase of a `superseded` proposal returns the same new draft; a crash in the middle is finished at the next start. The request may carry `changes` for content that lives only in the CLI mirror (draft limits apply, quota is charged like a submit). The CLI copies content to `.trove/rebase/<id>/` first and records an interrupted rebase in `.trove/state.json`; `sync`, `begin`, `submit`, `drop` refuse until `trove rebase <id>` finishes it.
