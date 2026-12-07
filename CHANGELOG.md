@@ -1,6 +1,7 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-07 - Added a check before submitting (errors, warnings, stale files, overlaps and the diff) without changing anything: `trove_check` and `trove submit --dry-run`
 - 2026-12-07 - Fixed a silent loss of approved changes: a write based on an outdated version of a file is now refused; added `trove_edit` for small changes (old MCP clients must be updated to change existing files)
 - 2026-12-06 - Added statistics to the web UI home page (files, words, characters, changes, a 12-month activity chart and a few facts) and the owner-only `GET /v1/stats`
 - 2026-12-06 - Accepting a proposal in the web UI now returns to the approvals list with a confirmation; on an error the proposal stays open
