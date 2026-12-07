@@ -84,7 +84,7 @@ type Engine struct {
 	repo         *gitrepo.Repo
 	store        *store.Store
 	audit        *audit.Log
-	maxFiles     atomic.Int64                    // proposal file limit, replaced with the rules
+	maxFiles     atomic.Int64                   // proposal file limit, replaced with the rules
 	rules        atomic.Pointer[validate.Rules] // replaced when the owner changes the settings
 	lock         *store.Lock
 	props        map[string]*store.Proposal
@@ -628,87 +628,6 @@ func (e *Engine) ownOpen(a auth.Actor, event, id string, want store.State) (*sto
 		return nil, newErr(KindConflict, "proposal is %s, expected %s", p.State, want)
 	}
 	return p, nil
-}
-
-// WriteChange stores one put/delete in a server-side draft (used by MCP).
-func (e *Engine) WriteChange(a auth.Actor, id string, req api.ChangeReq) (api.Summary, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.expireLocked()
-	p, err := e.ownOpen(a, "write", id, store.StateDraft)
-	if err != nil {
-		return api.Summary{}, err
-	}
-	if err := e.ruleSet().CheckPath(req.Path); err != nil {
-		return api.Summary{}, newErr(KindInvalid, "%s: %v", safe.Line(req.Path, 0), err)
-	}
-	if req.Op != store.OpPut && req.Op != store.OpDelete {
-		return api.Summary{}, newErr(KindInvalid, "op must be put or delete")
-	}
-	if req.Op == store.OpPut && len(req.Content) > e.cfg.Limits.MaxFileBytes {
-		return api.Summary{}, newErr(KindInvalid, "file too large (limit %d bytes)", e.cfg.Limits.MaxFileBytes)
-	}
-	if req.Op == store.OpPut {
-		if err := validate.ContentError(req.Content); err != nil {
-			return api.Summary{}, newErr(KindInvalid, "%s: %v", safe.Line(req.Path, 0), err)
-		}
-	} else if req.Content != "" {
-		return api.Summary{}, newErr(KindInvalid, "delete must not carry content")
-	}
-	if _, used := e.usage(a.Name); used+len(req.Content) > e.cfg.Limits.AgentBytesPerDay {
-		e.refused(a, "write", id, "limit", "daily byte quota reached")
-		return api.Summary{}, newErr(KindLimit, "daily write quota reached for this agent (%d bytes in 24 hours)", e.cfg.Limits.AgentBytesPerDay)
-	}
-	ctx, cancel := gitCtx()
-	defer cancel()
-	bt, err := e.tree(ctx, p.Base)
-	if err != nil {
-		return api.Summary{}, newErr(KindInternal, "%v", err)
-	}
-	var changes []store.Change
-	for _, c := range p.Changes {
-		if c.Path != req.Path {
-			changes = append(changes, c)
-		}
-	}
-	_, inBase := bt[req.Path]
-	switch {
-	case req.Op == store.OpPut:
-		changes = append(changes, store.Change{Path: req.Path, Op: store.OpPut, Content: req.Content})
-	case inBase:
-		changes = append(changes, store.Change{Path: req.Path, Op: store.OpDelete})
-	default:
-		// Deleting a file that only exists in this draft just drops it.
-	}
-	if len(changes) > e.limitFiles() {
-		return api.Summary{}, newErr(KindInvalid, "too many files (limit %d)", e.limitFiles())
-	}
-	total := 0
-	for _, c := range changes {
-		total += len(c.Content)
-	}
-	if total > e.cfg.Limits.MaxTotalBytes {
-		return api.Summary{}, newErr(KindInvalid, "draft too large: %d bytes (limit %d)", total, e.cfg.Limits.MaxTotalBytes)
-	}
-	store.SortChanges(changes)
-	q := p.Clone()
-	q.Changes = changes
-	if q.Changes == nil {
-		q.Changes = []store.Change{}
-	}
-	q.AddWrite(e.now(), len(req.Content))
-	q.UpdatedAt = e.now().UTC()
-	// Bound the stored size too (JSON escaping of quotes and backslashes).
-	if b, err := store.Marshal(q); err != nil || len(b) > maxStoredBytes(e.cfg.Limits.MaxTotalBytes) {
-		return api.Summary{}, newErr(KindInvalid, "draft too large when stored")
-	}
-	if err := e.store.Save(q); err != nil {
-		return api.Summary{}, newErr(KindInternal, "saving proposal: %v", err)
-	}
-	*p = *q
-	e.draftRev[id]++
-	head, _ := e.repo.Head(ctx)
-	return e.summary(ctx, p, head, a)
 }
 
 // normalize strips byte order marks from put content, drops puts
@@ -1476,7 +1395,11 @@ func (e *Engine) ReadFile(a auth.Actor, path, draftID string) (api.FileResp, err
 			return api.FileResp{}, err
 		}
 		if found != nil {
-			return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: found.Content, Deleted: found.Op == store.OpDelete}, nil
+			r := api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: found.Content, Deleted: found.Op == store.OpDelete}
+			if !r.Deleted {
+				r.Version = gitrepo.BlobID(found.Content, commit)
+			}
+			return r, nil
 		}
 	}
 	content, ok, err := e.readAt(ctx, commit, path)
@@ -1486,7 +1409,8 @@ func (e *Engine) ReadFile(a auth.Actor, path, draftID string) (api.FileResp, err
 	if !ok {
 		return api.FileResp{}, newErr(KindNotFound, "file not found")
 	}
-	return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: content}, nil
+	// The id of the content that is returned: the blob id in the tree.
+	return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: content, Version: gitrepo.BlobID(content, commit)}, nil
 }
 
 // Tree lists the files at HEAD, optionally under a prefix.

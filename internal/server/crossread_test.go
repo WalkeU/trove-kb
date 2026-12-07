@@ -20,7 +20,8 @@ func (ev *env) openDraft(a auth.Actor, topic, path string) api.Summary {
 	if err != nil {
 		ev.t.Fatalf("begin: %v", err)
 	}
-	if _, err := ev.e.WriteChange(a, d.ID, api.ChangeReq{Path: path, Op: store.OpPut, Content: md(topic, "draft body")}); err != nil {
+	cur, _ := ev.e.ReadFile(a, path, d.ID) // no version for a new file
+	if _, err := ev.e.WriteChange(a, d.ID, api.ChangeReq{Path: path, Op: store.OpPut, Content: md(topic, "draft body"), Version: cur.Version}); err != nil {
 		ev.t.Fatalf("write: %v", err)
 	}
 	return d

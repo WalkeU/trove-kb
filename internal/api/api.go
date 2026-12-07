@@ -75,11 +75,33 @@ type BeginReq struct {
 	Base  string   `json:"base,omitempty"` // default: HEAD
 }
 
-// ChangeReq writes or deletes one file in a server-side draft.
+// OpEdit is a ChangeReq operation next to store.OpPut and store.OpDelete:
+// replace one piece of text. It is stored as a put of the whole result.
+const OpEdit = "edit"
+
+// ChangeReq changes one file in a server-side draft.
 type ChangeReq struct {
-	Path    string `json:"path"`
-	Op      string `json:"op"`
+	Path string `json:"path"`
+	Op   string `json:"op"`
+	// Content is the whole new file (put).
 	Content string `json:"content,omitempty"`
+	// Old is replaced by New (edit); it must occur exactly once in the file.
+	Old string `json:"old,omitempty"`
+	New string `json:"new,omitempty"`
+	// Version is FileResp.Version of the text the change was made from. A put
+	// or delete of a file that exists in the draft is refused without it, and
+	// every operation is refused when it does not match. Always sent: a server
+	// that does not know the field refuses it instead of ignoring it.
+	Version string `json:"version"`
+}
+
+// ChangeResp is the draft after a change.
+type ChangeResp struct {
+	Summary
+	// Version of the file in the draft, for the next write to it. Empty after
+	// a delete, and after an edit that was sent without a version: such an
+	// agent may not have seen the rest of the file.
+	Version string `json:"version,omitempty"`
 }
 
 // SubmitReq freezes a draft. If Changes is nil, the server-side draft
@@ -150,6 +172,9 @@ type FileResp struct {
 	Commit  string `json:"commit"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	// Version identifies this content (the git blob id). Send it back with a
+	// write to the file.
+	Version string `json:"version,omitempty"`
 	Draft   string `json:"draft,omitempty"`
 	Deleted bool   `json:"deleted,omitempty"`
 }
@@ -198,12 +223,12 @@ type RenameReq struct {
 // RenameResp reports a (dry run of a) folder rename. Commit and Settings
 // are set only when the rename was applied.
 type RenameResp struct {
-	From     string   `json:"from"`
-	To       string   `json:"to"`
-	Files    int      `json:"files"`
-	Commit   string   `json:"commit,omitempty"`
+	From     string    `json:"from"`
+	To       string    `json:"to"`
+	Files    int       `json:"files"`
+	Commit   string    `json:"commit,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
+	Warnings []string  `json:"warnings,omitempty"`
 }
 
 // AboutResp is returned by GET /v1/about: the running version and the

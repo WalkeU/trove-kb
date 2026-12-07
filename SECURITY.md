@@ -84,6 +84,7 @@
 ### TOCTOU és konzisztencia
 - A fa-ellenőrzés és a commit egy mutex alatt fut; a tartalom-ellenőrzés a digesthez kötött. Az ág mozgatása `update-ref <új> <régi>` compare-and-swap.
 - Az állapotváltás másolaton történik, és csak sikeres mentés után kerül a memóriába (submit, abort, reject, rebase, lejárat, applied): sikertelen írás után a memória és a lemez nem tér el.
+- Az MCP-n át írt meglévő fájl (put, delete) csak az olvasott `version` (git blob azonosító) megadásával fogadható el; hiányzó vagy eltérő verzió 409, semmi sem mentődik, és a hibaüzenet nem árulja el a jelenlegit. Így az agent nem írhatja vissza csendben a régi szöveget egy közben jóváhagyott változtatás fölé; a `trove_edit` csak a megadott szövegrészt cseréli.
 - Egy példány fut egy adatmappán (OS-szintű zár a `trove.lock`-on; hálózati fájlrendszeren a flock megbízhatósága a telepítéstől függ).
 
 ## Az auditnapló korlátai

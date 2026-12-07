@@ -7,8 +7,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -53,6 +57,21 @@ type Edit struct {
 	Content []byte
 	Blob    string // precomputed blob id (HashObject); Content is ignored then
 	Delete  bool
+}
+
+// BlobID returns the id git gives to content, without storing it. like is
+// any object id of the repository: its length tells the hash (SHA-1, or
+// SHA-256 for a repository created that way).
+func BlobID(content, like string) string {
+	var h hash.Hash
+	if len(like) == 2*sha256.Size {
+		h = sha256.New()
+	} else {
+		h = sha1.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(content))
+	io.WriteString(h, content)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // HashObject stores content as a blob and returns its id.

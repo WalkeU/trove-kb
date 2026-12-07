@@ -18,5 +18,6 @@ You are connected to a Trove knowledge base. Reading is always allowed. Changes 
 ## Technical notes
 
 - The rules are enforced by tokens and server side validation; this file records the intent.
+- Over MCP, read a file through your draft (`trove_read`) before you change it, and send the `version` it returned with `trove_write` or `trove_delete`. For a partial change prefer `trove_edit` (`old_text` must match exactly once). On a version error read the file again and redo the change on the new text; never send the old text again. A new file needs no version.
 - A submitted proposal is immutable. To change it, abort it and submit a new one, or rebase it.
 - Validation rejects: non `.md` files, paths with `..`, absolute paths, hidden segments (such as `.git`), files outside the allowed folders, oversized changes, missing frontmatter, and anything that looks like a secret.
