@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"trove/internal/api"
 	"trove/internal/client"
 )
 
@@ -20,8 +21,8 @@ func TestNoApprovalTools(t *testing.T) {
 			}
 		}
 	}
-	if len(tools) != 12 {
-		t.Fatalf("expected the 12 planned tools, got %d", len(tools))
+	if len(tools) != 15 {
+		t.Fatalf("expected the 15 planned tools, got %d", len(tools))
 	}
 }
 
@@ -80,17 +81,21 @@ func TestProposalTools(t *testing.T) {
 		}
 	}
 
-	out, err := callTool(c, "trove_proposals", json.RawMessage(`{"state":"all","all_agents":true}`))
+	call := func(name string, raw json.RawMessage) (string, error) {
+		blocks, err := callTool(c, name, raw)
+		return strings.Join(blocks, "|"), err
+	}
+	out, err := call("trove_proposals", json.RawMessage(`{"state":"all","all_agents":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(out, client.ProposalNotice+"\n\n[") || !strings.Contains(out, `"agent": "other"`) {
 		t.Fatalf("output must start with the notice then the JSON: %s", out)
 	}
-	if _, err := callTool(c, "trove_proposals", nil); err != nil {
+	if _, err := call("trove_proposals", nil); err != nil {
 		t.Fatal(err)
 	}
-	out, err = callTool(c, "trove_proposal", json.RawMessage(`{"id":"abc"}`))
+	out, err = call("trove_proposal", json.RawMessage(`{"id":"abc"}`))
 	if err != nil || !strings.HasPrefix(out, client.ProposalNotice+"\n\n{") || !strings.Contains(out, "a.md") {
 		t.Fatalf("detail output: %v %s", err, out)
 	}
@@ -99,5 +104,86 @@ func TestProposalTools(t *testing.T) {
 	}
 	if strings.Contains(queries[1], "agents=") {
 		t.Fatalf("default list must not send agents: %v", queries)
+	}
+}
+
+// The version travels in its own content block, the file block is exactly
+// the file.
+func TestReadBlocks(t *testing.T) {
+	content := "---\ntitle: x\n---\nversion: 0000\nno newline at the end"
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	c := client.New(srv.URL, "x")
+	read := func(f api.FileResp) []string {
+		b, _ := json.Marshal(f)
+		body = string(b)
+		blocks, err := callTool(c, "trove_read", json.RawMessage(`{"path":"a.md"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocks
+	}
+	got := read(api.FileResp{Path: "a.md", Content: content, Version: "abc123"})
+	if len(got) != 2 || got[1] != content || !strings.Contains(got[0], "version: abc123\n") {
+		t.Fatalf("blocks: %q", got)
+	}
+	if got := read(api.FileResp{Path: "a.md", Content: content}); len(got) != 2 || got[1] != content || !strings.Contains(got[0], "update the server") {
+		t.Fatalf("older server: %q", got)
+	}
+	if got := read(api.FileResp{Path: "a.md", Draft: "d", Deleted: true}); len(got) != 1 || strings.Contains(got[0], "version") {
+		t.Fatalf("deleted file: %q", got)
+	}
+}
+
+// A server without version checks must refuse the write, not ignore the
+// version: the field is always on the wire, and the error says what to do.
+func TestWriteSendsVersionAlways(t *testing.T) {
+	var got []map[string]any
+	old := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		got = append(got, m)
+		w.Header().Set("Content-Type", "application/json")
+		if old {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"invalid JSON body: json: unknown field \"version\""}`))
+			return
+		}
+		w.Write([]byte(`{"id":"d","version":"v2"}`))
+	}))
+	defer srv.Close()
+	c := client.New(srv.URL, "x")
+	for _, call := range [][2]string{
+		{"trove_write", `{"draft":"d","path":"a.md","content":"x"}`},
+		{"trove_write", `{"draft":"d","path":"a.md","content":"","version":"v1"}`},
+		{"trove_edit", `{"draft":"d","path":"a.md","old_text":"x","new_text":"","version":"v1"}`},
+		{"trove_delete", `{"draft":"d","path":"a.md","version":"v1"}`},
+	} {
+		out, err := callTool(c, call[0], json.RawMessage(call[1]))
+		if err != nil || !strings.Contains(out[0], `"version": "v2"`) {
+			t.Fatalf("%v: %v %q", call, err, out)
+		}
+	}
+	for i, want := range []map[string]any{
+		{"op": "put", "version": "", "content": "x"}, {"op": "put", "version": "v1"},
+		{"op": "edit", "version": "v1", "old": "x"}, {"op": "delete", "version": "v1"},
+	} {
+		for k, v := range want {
+			if got[i][k] != v {
+				t.Fatalf("request %d: %v, want %s=%v", i, got[i], k, v)
+			}
+		}
+	}
+	if _, err := callTool(c, "trove_edit", json.RawMessage(`{"draft":"d","path":"a.md","old_text":"x"}`)); err == nil {
+		t.Fatal("new_text must be explicit")
+	}
+	old = true
+	if _, err := callTool(c, "trove_write", json.RawMessage(`{"draft":"d","path":"a.md","content":"x"}`)); err == nil || !strings.Contains(err.Error(), "update the server") {
+		t.Fatalf("older server: %v", err)
 	}
 }

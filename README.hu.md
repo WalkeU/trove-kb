@@ -54,8 +54,8 @@ További részletek:
 
 - **Commit trailerek:** `Trove-Proposal`, `Trove-Digest`, `Trove-Agent`, `Trove-Approver`, `Trove-Topic`. Induláskor a szerver ezekből állítja `applied`-re azt, ami a commit és az állapotírás között szakadt meg.
 - **Javaslat állapotai:** `draft`, `pending`, `applied`, `rejected`, `aborted`, `expired`, `superseded`. A lezárt javaslatból a tartalom törlődik (csak az útvonal, a művelet, a méret és a digest marad); az alkalmazott tartalom a gitben van.
-- **Fájlszintű elavulás** (minden lekéréskor a friss HEAD-hez számolva): `ready` (kész), `stale` (elavult: egy érintett fájl, annak szülő-útja, gyereke vagy kis/nagybetűs ikre változott a bázis óta), átfedés (másik függő javaslat ugyanazt vagy kapcsolódó utat érint). Nincs sor: bármelyik `ready` javaslat bármilyen sorrendben jóváhagyható.
-- **Rebase:** elavult javaslatnál az agent `trove rebase <id>`-t futtat: a régi `superseded` lesz, új vázlat nyílik a friss HEAD-en (`supersedes` hivatkozással), a régi tartalom a `.trove/rebase/<id>/` alá kerül referenciának. A korábbi review nem vihető át.
+- **Fájlszintű elavulás** (minden lekéréskor a friss HEAD-hez számolva): `ready` (kész), `stale` (elavult: egy érintett fájl, annak szülő-útja, gyereke vagy kis/nagybetűs ikre változott a bázis óta), átfedés (másik függő javaslat ugyanazt vagy kapcsolódó utat érint). A submit az elavult vázlatot visszadobja (409, a fájlokkal és a következő lépéssel), a vázlat megmarad; a már beküldött javaslat később is elavulhat. Nincs sor: bármelyik `ready` javaslat bármilyen sorrendben jóváhagyható.
+- **Rebase:** elavult javaslatnál és régi bázisú saját vázlatnál az agent `trove rebase <id>`-t futtat: a régi `superseded` lesz, új vázlat nyílik a friss HEAD-en (`supersedes` hivatkozással), saját check-kel, digesttel és review-val. A korábbi review nem vihető át. Amit a bázis óta semmi nem érintett, átkerül az új vázlatba. Az elavult fájl nem kerül át (ez visszavonná a közben jóváhagyott változást): a válasz megmondja, miért, mutatja a tudásbázis változását diffben, az agent saját változtatását és a régi verzióját, a fájl pedig `unresolved` állapotban marad az új vázlatban. Check és submit addig megtagadva, amíg mindet újra nem írod, nem szerkeszted, nem törlöd, vagy el nem engeded a `trove drop <útvonal>` paranccsal (a tudásbázis fájlja marad, a helyi módosítást visszavonja és a `.trove/dropped/<id>/` alá menti). Ha a tudásbázis már pontosan a javasolt tartalmat tartalmazza, a fájlnak nem kell semmi. A már átrebase-elt javaslat újra rebase-elése ugyanazt az új vázlatot adja. Sorszintű merge nincs. A kliens a régi tartalmat előbb a `.trove/rebase/<id>/` alá másolja; a megszakadt rebase a `.trove/state.json`-ban van, és a `sync`, `begin`, `submit`, `drop` addig megtagad, amíg újra nem futtatod a `trove rebase <id>`-t. A közben szerkesztett fájlt sosem írja felül.
 - **Kicsi:** egyetlen Go bináris (szerver, kliens, MCP-kapu), csak a standard library, a git műveletekhez a `git` binárist hívja.
 
 ## Gyors kezdés
@@ -122,7 +122,7 @@ mkdir -p ~/kb-mirror
 trove sync --dir ~/kb-mirror
 trove begin "backup runbook frissítése" --scope runbooks
 # fájlok szerkesztése a tükörben
-trove submit --dry-run
+trove submit --dry-run   # a szerver ellenőrzi: fájlok, hibák, figyelmeztetések, diff; semmit nem változtat
 trove submit
 ```
 
@@ -153,14 +153,14 @@ Tokenenként egy szerep. A szerver csak a token SHA-256 hashét tárolja.
 | Szerep | Mit tud | Mit nem | Hol legyen |
 |---|---|---|---|
 | `reader` | `sync`, `status`, keresés, olvasás | javaslatot nyitni, beküldeni | háttér-asszisztens, csak olvasó eszköz |
-| `agent` | olvasás, saját vázlat: `begin`, `submit`, `rebase`, `abort`, `list` (saját; `--all-agents` mellett más agentek beküldött javaslatai is), `show <id>` (csak olvasás) | jóváhagyni, elvetni, importálni, más agent javaslatát módosítani, vázlatát látni | az agent környezete |
+| `agent` | olvasás, saját vázlat: `begin`, `submit`, `rebase`, `drop`, `abort`, `list` (saját; `--all-agents` mellett más agentek beküldött javaslatai is), `show <id>` (csak olvasás) | jóváhagyni, elvetni, importálni, más agent javaslatát módosítani, vázlatát látni | az agent környezete |
 | `approver` | `review`, `approve`, `reject`, `import`, `audit verify --remote` | teljes írási jognak számít | csak az owner gépén, agent környezetében soha |
 
 Tokenek a kliensen:
 
 | Változó | Kié | Mely parancsok |
 |---|---|---|
-| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent vagy reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `abort`, `instructions`, `mcp` |
+| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent vagy reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `drop`, `abort`, `instructions`, `mcp` |
 | `TROVE_APPROVER_TOKEN` / `TROVE_APPROVER_TOKEN_FILE` | approver | csak `review`, `approve`, `reject`, `import`, `audit verify --remote` |
 
 - Az approver parancsok soha nem olvassák a `TROVE_TOKEN`-t, és az URL-t csak `--url`-ből vagy `TROVE_URL`-ből veszik, a tükör `.trove/state.json`-jából soha (azt az agent írhatja).
@@ -205,7 +205,7 @@ Teljes fenyegetésmodell: [SECURITY.md](SECURITY.md).
 
 - **Útvonal (blokkoló):** csak `.md`, kanonikus relatív út, csak engedélyezett karakterek (ASCII betű, szám, `-_.()+,&'@!#=` és szóköz, valamint előre komponált latin betűk, pl. ékezetes magyar betűk). Tilos: `..`, abszolút út, rejtett szegmens bármilyen kis/nagybetűvel (`.git`, `.GIT`, `.git.`), `~` (8.3 rövid nevek, `GIT~1`), `\`, `:`, Windows eszköznevek (`CON`, `CON .md`, `COM1` ...), záró pont vagy szóköz, kombináló jelek (NFD alak), nem latin írásrendszer (homoglifák), láthatatlan és nem ASCII szóköz karakterek. Kis/nagybetű-független ütközés a bázissal, a HEAD-del vagy a javaslat más útjával tilos. Csak a megengedett mappák.
 - **Tartalom (blokkoló):** érvénytelen UTF-8, vezérlőkarakterek (tab, LF, CR kivételével), Unicode tag karakterek (U+E0000-E007F, "ASCII smuggling"), bidi vezérlők. Méretkorlát fájlra, csomagra, fájlszámra; frontmatter (`title`, `updated`, `status`, kivétel: `INDEX.md`, `README.md`).
-- **Titokszűrés (blokkoló):** a tartalomban, a témában, a scope-ban és az útvonalban. Privát kulcs blokk (sorokon átnyúlva és NBSP-vel is), `name=value`, `name := value`, `"name": "value"` és jelszó-alakú `name: value`, URL-be írt jelszó, ismert token-formátumok (GitHub, GitLab, AWS, Slack, Telegram, OpenAI/Anthropic, Google, JWT, Tailscale, Stripe, npm, Hugging Face, age), egy szint base64-be csomagolt token, saját minták. Keresés előtt a láthatatlan karakterek törlődnek.
+- **Titokszűrés (blokkoló):** a tartalomban, a témában, a scope-ban és az útvonalban. Privát kulcs blokk (sorokon átnyúlva és NBSP-vel is), `name=value`, `name := value`, `"name": "value"` és jelszó-alakú `name: value`, URL-be írt jelszó, ismert token-formátumok (GitHub, GitLab, AWS, Slack, Telegram, OpenAI/Anthropic, Google, JWT, Tailscale, Stripe, npm, Hugging Face, age), egy szint base64-be csomagolt token, saját minták. Keresés előtt a láthatatlan karakterek törlődnek. MCP-n már íráskor lefut: a titokgyanús írást a szerver elutasítja, mielőtt bármi lemezre vagy naplóba kerülne; a hiányzó frontmatter mentődik, de a válasz (`problems`) felsorolja.
 - **Figyelmeztetés:** em/en dash, publikus IPv4 cím, láthatatlan karakter (zero width, NBSP), magas entrópiájú hosszú blokk, törlés, új fájl, nagy diff, a `--scope`-on kívüli út, több felső szintű mappa (a scope ezt nem nyomja el), egynél több mappás scope.
 
 ### Auditnapló
@@ -230,6 +230,7 @@ A `trove serve` a **`/ui/`** útvonalon szolgálja ki a beágyazott böngészős
 - **Belépés:** a saját jelszóval, laptopról, telefonról vagy más böngészőből. A szerver Argon2id hasht tárol (19 MiB, 2 iteráció, párhuzamosság 1, véletlen salt). Jelszó és nyers sessiontitok nem kerül naplóba.
 - **Session:** véletlen, opaque access és refresh tokenek `HttpOnly; SameSite=Strict; Path=/` cookie-kban. HTTPS-en `Secure` és `__Host-` nevű cookie-kat használ. Sima HTTP-n külön, Secure nélküli `trove-http-*` cookie-neveket használ, mert a böngészők HTTP-n elutasítják a Secure cookie-t; HTTP-s session nem hitelesít HTTPS-kérést, és fordítva sem. A JavaScript nem kapja meg a session tokeneket, nincs localStorage vagy sessionStorage. Az access 10 percig él; a refresh fix 7 napig, és minden frissítéskor cserélődik. Felhasznált refresh token visszajátszása visszavonja a sessioncsaládot. Egy legfeljebb 5 másodperces, azonos régi tokenpárhoz kötött retry-ablak kezeli a párhuzamos böngészőkéréseket.
 - **Account:** jelszócsere és minden eszköz kijelentkeztetése. A jelszócsere minden sessiont visszavon. A felület 30 perc tétlenség után kijelentkezteti az aktuális sessiont. Legfeljebb 16 eszközsession marad meg.
+- **Főoldal:** a fájlok, szavak, karakterek és változások száma, egyéves aktivitásdiagram (változás naponta) és pár érdekesség, például a leghosszabb fájl, a legmozgalmasabb nap és a legaktívabb agent.
 - **Olvasás és jóváhagyás:** mappafa, markdown/forrás, fájlnév- és tartalomkeresés, wikilinkek, teljes diff, figyelmeztetések, digest, Approve és Reject. A jóváhagyás továbbra is a megtekintett digestet küldi, megváltozott vagy elavult javaslatot nem fogad el.
 - **API-kompatibilitás:** az agent és reader bearer tokenek működnek tovább. Az owner jelszó beállítása után a nyers approver bearer token már nem hagyhat jóvá és nem utasíthat el: ehhez az owner böngészős session kell. A többi meglévő owner CLI-művelet megmarad. Az adminisztratív tokenek ne kerüljenek agenthez.
 - **Böngésző bizalma:** a jelszavas session nem bizonyítja, hogy ember kattintott az Approve-ra. A belépett böngészőt vezérlő agent vagy rosszindulatú bővítmény a session nevében cselekedhet, bár a HttpOnly cookie-t nem olvashatja ki. Az owner böngészőjét/profilját agent ne vezérelje. Részletek: [SECURITY.md](SECURITY.md).
@@ -259,7 +260,9 @@ A mentést védd; session helyreállításához ne másold vissza, mert a régi 
 
 A `trove mcp` stdio MCP szerver agent (vagy reader) tokennel; **approver tokennel megtagadja az indulást**.
 
-Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
+Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_drop`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
+
+A `trove_read` visszaadja a fájl `version` értékét. Meglévő fájl írásához vagy törléséhez az a verzió kell, amelyből a változtatás készült; ha a fájl azóta változott, a hívás 409-cel elbukik és semmi sem mentődik, így az agent nem állíthat vissza csendben egy jóváhagyott változtatást. A `trove_edit` egyetlen szövegrészt cserél, a fájl többi része marad. A `trove_check` lefuttatja a submit validációját a vázlaton, és visszaadja a hibákat, figyelmeztetéseket, elavult fájlokat és az escape-elt diffet, de semmit nem változtat; a `trove_submit` előtt mutasd meg a usernek. A `trove_rebase` régi bázisú saját vázlatot is elfogad, és az új vázlatot adja vissza a döntést igénylő fájlokkal; a `trove_drop` (vázlat, útvonal) kivesz egy fájlt a vázlatból. Előbb a szervert frissítsd, aztán a klienseket (a régebbi `trove mcp` új szerveren nem ír meglévő fájlt).
 
 Approve, reject, import és review nincs. Egy üzenet legfeljebb 8 MiB. Az agentek a szabályokat a `trove instructions` paranccsal kapják (beágyazott [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 

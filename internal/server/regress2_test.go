@@ -60,7 +60,7 @@ func TestRegressC2SiblingFolderTwinNotStuck(t *testing.T) {
 	}
 	_, err := ev.e.Approve(owner, b.ID, b.Digest)
 	wantKind(t, err, KindConflict)
-	if _, err := ev.e.Rebase(agent2, b.ID); err != nil {
+	if _, err := ev.e.Rebase(agent2, b.ID, nil); err != nil {
 		t.Fatalf("B must be rebasable: %v", err)
 	}
 }
@@ -75,11 +75,15 @@ func TestRegressC3QuotaOldDraft(t *testing.T) {
 	ev.clock.Advance(25 * time.Hour)
 	body := md("x", strings.Repeat("z", 250<<10))
 	ok := 0
+	version := map[string]string{}
 	for i := 0; i < 40; i++ {
-		if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: fmt.Sprintf("notes/f%d.md", i%3), Op: "put", Content: body}); err != nil {
+		path := fmt.Sprintf("notes/f%d.md", i%3)
+		w, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: path, Op: "put", Content: body, Version: version[path]})
+		if err != nil {
 			wantKind(t, err, KindLimit)
 			break
 		}
+		version[path] = w.Version
 		ok++
 	}
 	if ok > 4 {

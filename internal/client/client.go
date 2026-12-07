@@ -4,6 +4,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -181,11 +182,29 @@ func (c *Client) Begin(req api.BeginReq) (api.Summary, error) {
 	return s, err
 }
 
-// WriteChange writes or deletes one file in a server-side draft.
-func (c *Client) WriteChange(id string, req api.ChangeReq) (api.Summary, error) {
-	var s api.Summary
-	err := c.call("POST", pid(id)+"/changes", nil, req, &s)
-	return s, err
+// WriteChange changes one file in a server-side draft.
+func (c *Client) WriteChange(id string, req api.ChangeReq) (api.ChangeResp, error) {
+	var r api.ChangeResp
+	err := c.call("POST", pid(id)+"/changes", nil, req, &r)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && strings.Contains(ae.Message, "unknown field") {
+		return r, fmt.Errorf("nothing was saved: the server is older than this trove client and does not check file versions; update the server first")
+	}
+	return r, err
+}
+
+// Check reports what Submit would find, with the diff. nil changes means
+// "use the server-side draft".
+func (c *Client) Check(id string, changes []store.Change) (api.CheckResp, error) {
+	var r api.CheckResp
+	err := c.call("POST", pid(id)+"/check", nil, api.SubmitReq{Changes: changes}, &r)
+	var ae *APIError
+	// The router of an older server answers in plain text; the API itself
+	// always names the proposal.
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && strings.Contains(ae.Message, "page not found") {
+		return r, fmt.Errorf("the server is older than this trove client and cannot check a draft; update the server")
+	}
+	return r, err
 }
 
 // Submit freezes a draft. nil changes means "use the server-side draft".
@@ -202,10 +221,16 @@ func (c *Client) Abort(id string) (api.Summary, error) {
 	return s, err
 }
 
-// Rebase supersedes a stale proposal with a new draft.
-func (c *Client) Rebase(id string) (api.RebaseResp, error) {
+// Rebase supersedes a draft or a stale proposal with a new draft at HEAD.
+// changes is the content of a draft that the server does not have; nil
+// means "use what is on the server".
+func (c *Client) Rebase(id string, changes []store.Change) (api.RebaseResp, error) {
 	var r api.RebaseResp
-	err := c.call("POST", pid(id)+"/rebase", nil, struct{}{}, &r)
+	err := c.call("POST", pid(id)+"/rebase", nil, api.RebaseReq{Changes: changes}, &r)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusConflict && strings.Contains(ae.Message, "expected pending") {
+		return r, fmt.Errorf("the server is older than this trove client and cannot rebase a draft; update the server: %w", err)
+	}
 	return r, err
 }
 

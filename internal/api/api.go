@@ -46,16 +46,22 @@ type Summary struct {
 	AppliedCommit string       `json:"applied_commit,omitempty"`
 	DecidedBy     string       `json:"decided_by,omitempty"`
 	Reason        string       `json:"reason,omitempty"`
-	Status        string       `json:"status,omitempty"` // ready | stale (open proposals only)
+	Status        string       `json:"status,omitempty"` // ready | stale | unresolved (open proposals only)
 	StaleFiles    []string     `json:"stale_files,omitempty"`
-	OverlapCount  int          `json:"overlap_count,omitempty"`
-	Overlaps      []string     `json:"overlaps,omitempty"` // ids, approver only
+	// Unresolved lists the files a rebase left open: redo or drop each one
+	// before the draft can be submitted.
+	Unresolved   []string `json:"unresolved,omitempty"`
+	OverlapCount int      `json:"overlap_count,omitempty"`
+	Overlaps     []string `json:"overlaps,omitempty"` // ids, approver only
 }
 
 // Detail is a summary plus the full change contents.
 type Detail struct {
 	Summary
 	Changes []store.Change `json:"changes"`
+	// UnresolvedFiles is the agent's own old version of the files in
+	// Unresolved. They are not part of the draft.
+	UnresolvedFiles []store.Change `json:"unresolved_files,omitempty"`
 }
 
 // StatusResp is returned by GET /v1/status.
@@ -75,17 +81,59 @@ type BeginReq struct {
 	Base  string   `json:"base,omitempty"` // default: HEAD
 }
 
-// ChangeReq writes or deletes one file in a server-side draft.
+// ChangeReq operations next to store.OpPut and store.OpDelete.
+const (
+	// OpEdit replaces one piece of text; it is stored as a put of the result.
+	OpEdit = "edit"
+	// OpDrop takes a file out of the draft: the change made to it, or the
+	// open question a rebase left about it. The knowledge base file stays.
+	OpDrop = "drop"
+)
+
+// ChangeReq changes one file in a server-side draft.
 type ChangeReq struct {
-	Path    string `json:"path"`
-	Op      string `json:"op"`
+	Path string `json:"path"`
+	Op   string `json:"op"`
+	// Content is the whole new file (put).
 	Content string `json:"content,omitempty"`
+	// Old is replaced by New (edit); it must occur exactly once in the file.
+	Old string `json:"old,omitempty"`
+	New string `json:"new,omitempty"`
+	// Version is FileResp.Version of the text the change was made from. A put
+	// or delete of a file that exists in the draft is refused without it, and
+	// every operation is refused when it does not match. Always sent: a server
+	// that does not know the field refuses it instead of ignoring it.
+	Version string `json:"version"`
 }
 
-// SubmitReq freezes a draft. If Changes is nil, the server-side draft
+// ChangeResp is the draft after a change.
+type ChangeResp struct {
+	Summary
+	// Version of the file in the draft, for the next write to it. Empty after
+	// a delete, and after an edit that was sent without a version: such an
+	// agent may not have seen the rest of the file.
+	Version string `json:"version,omitempty"`
+	// Problems is what a submit would refuse about this file (frontmatter).
+	// The file is saved anyway.
+	Problems []string `json:"problems,omitempty"`
+}
+
+// SubmitReq freezes (or, for a check, only validates) a draft. If Changes is nil, the server-side draft
 // content is used; otherwise it replaces the draft content.
 type SubmitReq struct {
 	Changes []store.Change `json:"changes"`
+}
+
+// CheckResp is what a submit of the same content would find, without
+// submitting it. Summary shows the checked files, with the warnings, the
+// stale files and the overlap.
+type CheckResp struct {
+	OK      bool     `json:"ok"` // a submit would be accepted now
+	Errors  []string `json:"errors,omitempty"`
+	Summary Summary  `json:"summary"`
+	// Files holds the diff against the base of the draft, sanitized like a review.
+	Files  []ReviewFile `json:"files"`
+	Notice string       `json:"notice"`
 }
 
 // ApproveReq must carry the digest shown by review.
@@ -104,10 +152,38 @@ type RejectReq struct {
 	Reason string `json:"reason"`
 }
 
+// RebaseReq optionally carries the content of a draft whose files are in
+// the agent's mirror, not on the server.
+type RebaseReq struct {
+	Changes []store.Change `json:"changes"`
+}
+
 // RebaseResp holds the new draft and the old proposal (with content, for reference).
 type RebaseResp struct {
 	New Summary `json:"new"`
 	Old Detail  `json:"old"`
+	// Changes is the content of the new draft: the files that were carried
+	// over. Never null (a server without carry-over does not send it).
+	Changes []store.Change `json:"changes"`
+	// Unresolved files were not carried over, see Unresolved.
+	Unresolved []Unresolved `json:"unresolved"`
+	// Applied files need nothing: the knowledge base already holds exactly
+	// the proposed content.
+	Applied []string `json:"applied,omitempty"`
+	Notice  string   `json:"notice"`
+}
+
+// Unresolved is a file the agent has to redo on the current text, or drop.
+type Unresolved struct {
+	Path string `json:"path"`
+	Op   string `json:"op"`
+	Why  string `json:"why"`
+	// Content is the agent's own old version (put), for reference only.
+	Content string `json:"content,omitempty"`
+	// Theirs is what changed in the knowledge base since the old base, Mine
+	// what the agent had changed. Diffs, sanitized like a review.
+	Theirs string `json:"theirs,omitempty"`
+	Mine   string `json:"mine,omitempty"`
 }
 
 // ReviewFile is one file of a review, with a sanitized diff.
@@ -150,6 +226,9 @@ type FileResp struct {
 	Commit  string `json:"commit"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	// Version identifies this content (the git blob id). Send it back with a
+	// write to the file.
+	Version string `json:"version,omitempty"`
 	Draft   string `json:"draft,omitempty"`
 	Deleted bool   `json:"deleted,omitempty"`
 }
@@ -198,12 +277,12 @@ type RenameReq struct {
 // RenameResp reports a (dry run of a) folder rename. Commit and Settings
 // are set only when the rename was applied.
 type RenameResp struct {
-	From     string   `json:"from"`
-	To       string   `json:"to"`
-	Files    int      `json:"files"`
-	Commit   string   `json:"commit,omitempty"`
+	From     string    `json:"from"`
+	To       string    `json:"to"`
+	Files    int       `json:"files"`
+	Commit   string    `json:"commit,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
+	Warnings []string  `json:"warnings,omitempty"`
 }
 
 // AboutResp is returned by GET /v1/about: the running version and the
@@ -231,6 +310,36 @@ type HistoryEntry struct {
 	Commit    string        `json:"commit,omitempty"`
 	Reason    string        `json:"reason,omitempty"`
 	Files     []HistoryFile `json:"files,omitempty"`
+}
+
+// StatsFile names one file in StatsResp.
+type StatsFile struct {
+	Path  string `json:"path"`
+	Words int    `json:"words"`
+}
+
+// StatsAgent is an agent with its number of applied proposals.
+type StatsAgent struct {
+	Name    string `json:"name"`
+	Changes int    `json:"changes"`
+}
+
+// StatsResp is returned by GET /v1/stats: figures about the files at HEAD
+// and about the main history.
+type StatsResp struct {
+	Commit     string     `json:"commit"`
+	Files      int        `json:"files"`
+	Words      int        `json:"words"`
+	Characters int        `json:"characters"`
+	Lines      int        `json:"lines"`
+	Longest    *StatsFile `json:"longest,omitempty"`
+	// Changes is the number of commits, First the time of the oldest one.
+	Changes int       `json:"changes"`
+	First   time.Time `json:"first"`
+	// Activity holds the commit times (Unix seconds) of about the last year.
+	// Times instead of daily counts: the browser knows its own time zone.
+	Activity []int64     `json:"activity"`
+	TopAgent *StatsAgent `json:"top_agent,omitempty"`
 }
 
 // HistoryResp is returned by GET /v1/history, newest first.

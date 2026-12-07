@@ -6,6 +6,7 @@ import { parse, filterPaths, parseChangelog } from "./md.js";
 import { el, appendText, renderBlocks, readHref } from "./render.js";
 import { renderChanges, setDiffDefault } from "./review.js";
 import { summarize } from "./changes.js";
+import { renderStats } from "./stats.js";
 
 const API = "../v1/";
 const AUTH = "../auth/";
@@ -20,8 +21,11 @@ const state = {
   fileSet: new Set(),
   commit: "",
   about: null,
+  stats: null,
   lastActive: Date.now(),
   shown: null,
+  // One-time confirmation shown by the next view (see route).
+  notice: "",
   seq: 0,
 };
 let refreshing = null;
@@ -50,6 +54,7 @@ function lock(message) {
   state.files = [];
   state.fileSet = new Set();
   state.shown = null;
+  state.notice = "";
   state.seq++;
   $("view").replaceChildren();
   $("tree").replaceChildren();
@@ -58,6 +63,7 @@ function lock(message) {
   $("who").hidden = true;
   $("version").hidden = true;
   state.about = null;
+  state.stats = null;
   $("lock").hidden = true;
   $("menu").hidden = true;
   $("login").hidden = false;
@@ -239,6 +245,12 @@ function errorBox(e) {
   return box;
 }
 
+function okBox(text) {
+  const box = el("div", "banner ok");
+  appendText(box, text);
+  return box;
+}
+
 function short(id) {
   return String(id || "").slice(0, 12);
 }
@@ -375,6 +387,8 @@ async function route() {
   closeMenu();
   const seq = ++state.seq;
   const { segs, query } = parseHash();
+  const notice = state.notice;
+  state.notice = "";
   state.shown = null;
   $("nav-read").classList.toggle("active", !["review", "account", "settings", "history", "about"].includes(segs[0]));
   $("nav-settings").classList.toggle("active", segs[0] === "settings");
@@ -401,28 +415,51 @@ async function route() {
       await showSettings(seq);
     } else if (segs[0] === "review" && state.role === "approver") {
       if (segs[1]) await showReview(seq, segs[1]);
-      else await showPending(seq);
+      else await showPending(seq, notice);
     } else {
-      showHome();
+      await showHome(seq);
     }
   } catch (e) {
-    if (seq === state.seq && state.authenticated) setView(errorBox(e));
+    // The notice stays visible: the approval succeeded even if the list
+    // after it could not be loaded.
+    if (seq === state.seq && state.authenticated) setView(...(notice ? [okBox(notice)] : []), errorBox(e));
   }
 }
 
-function showHome() {
+async function showHome(seq) {
   const box = el("div", "home");
-  box.appendChild(el("h1", null, "Knowledge base"));
+  const head = el("div", "home-head");
+  head.appendChild(el("h1", null, "Knowledge base"));
+  const index = ["INDEX.md", "README.md", "index.md"].find((f) => state.fileSet.has(f));
+  if (index) head.appendChild(fileLink(index, "Open " + index));
+  box.appendChild(head);
+  // The page is shown at once; the statistics fill their place when they
+  // arrive (the last known ones are shown until then).
+  const stats = el("section", "stats");
+  stats.setAttribute("aria-label", "Statistics");
+  stats.setAttribute("aria-live", "off");
+  const draw = () => stats.replaceChildren(renderStats(state.stats, { paths: state.files, chip }));
+  const wanted = state.role === "approver" && state.files.length > 0;
+  if (wanted) {
+    if (state.stats) draw();
+    else stats.appendChild(el("p", "muted", "Counting words..."));
+    box.appendChild(stats);
+  }
   const p = el("p", "muted");
   appendText(p, state.files.length + " file(s) at commit " + short(state.commit) + ". Pick a file on the left, filter by name or search the content.");
   box.appendChild(p);
-  const index = ["INDEX.md", "README.md", "index.md"].find((f) => state.fileSet.has(f));
-  if (index) {
-    const go = el("p");
-    go.appendChild(fileLink(index, "Open " + index));
-    box.appendChild(go);
-  }
   setView(box);
+  if (!wanted) return;
+  try {
+    const fresh = await api("GET", "stats");
+    if (seq !== state.seq) return;
+    const same = state.stats && JSON.stringify(state.stats) === JSON.stringify(fresh);
+    state.stats = fresh;
+    if (!same) draw();
+  } catch (e) {
+    // The page stays usable without the statistics.
+    if (seq === state.seq) stats.replaceChildren(el("p", "muted", "The statistics could not be loaded: " + e.message));
+  }
 }
 
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -873,7 +910,7 @@ function statusBadge(s) {
   return el("span", "badge ready", s.status || "pending");
 }
 
-async function showPending(seq) {
+async function showPending(seq, notice) {
   const list = await api("GET", "proposals?" + q({ state: "pending" }));
   if (seq !== state.seq) return;
   setPending(list.length);
@@ -881,6 +918,7 @@ async function showPending(seq) {
   const h = el("h1");
   appendText(h, "Pending proposals (" + list.length + ")");
   wrap.appendChild(h);
+  if (notice) wrap.appendChild(okBox(notice));
   wrap.appendChild(el("p", "muted", "Open a proposal to see its full diff. Each proposal is approved on its own, with its own digest."));
   if (!list.length) wrap.appendChild(el("p", "muted", "Nothing to review."));
   for (const s of list) {
@@ -933,7 +971,7 @@ function statBar(sum, total) {
 function renderReview(rv, seq) {
   const s = rv.summary;
   const snapshot = JSON.stringify(rv);
-  state.shown = { id: s.id, digest: s.digest, snapshot };
+  state.shown = { id: s.id, topic: s.topic, digest: s.digest, snapshot };
   const files = rv.files || [];
   const sum = summarize(files);
   const wrap = el("div", "review");
@@ -1110,12 +1148,16 @@ async function approve(btn, cb, status, seq) {
   status.replaceChildren(el("p", "muted", "Approving..."));
   try {
     const res = await api("POST", "proposals/" + encodeURIComponent(shown.id) + "/approve", { digest: shown.digest });
-    const ok = el("div", "banner ok");
-    appendText(ok, "Approved. Commit " + res.commit + ".");
-    status.replaceChildren(ok);
-    state.shown = null;
     loadTree().catch(() => {});
-    refreshCount();
+    // The owner may have opened another page while the request ran.
+    if (seq !== state.seq) {
+      refreshCount();
+      return;
+    }
+    // Back to the list. Replacing the history entry keeps the browser's Back
+    // button from returning to the proposal that was just handled.
+    state.notice = "Approved: " + shown.topic + " (commit " + short(res.commit) + ").";
+    location.replace("#/review");
   } catch (e) {
     status.replaceChildren(errorBox(e));
   }

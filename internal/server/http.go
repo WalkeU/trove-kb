@@ -18,7 +18,6 @@ import (
 	"trove/internal/api"
 	"trove/internal/auth"
 	"trove/internal/config"
-	"trove/internal/store"
 	"trove/internal/webui"
 )
 
@@ -84,6 +83,7 @@ func NewHandler(e *Engine, keys *auth.Keyring, logger *log.Logger) *Handler {
 	m.HandleFunc("GET /v1/proposals/{id}", h.get)
 	m.HandleFunc("GET /v1/proposals/{id}/review", h.review)
 	m.HandleFunc("POST /v1/proposals/{id}/changes", h.change)
+	m.HandleFunc("POST /v1/proposals/{id}/check", h.check)
 	m.HandleFunc("POST /v1/proposals/{id}/submit", h.submit)
 	m.HandleFunc("POST /v1/proposals/{id}/abort", h.abort)
 	m.HandleFunc("POST /v1/proposals/{id}/rebase", h.rebase)
@@ -96,6 +96,7 @@ func NewHandler(e *Engine, keys *auth.Keyring, logger *log.Logger) *Handler {
 	m.HandleFunc("POST /v1/folders/rename", h.folderRename)
 	m.HandleFunc("GET /v1/about", h.about)
 	m.HandleFunc("GET /v1/history", h.history)
+	m.HandleFunc("GET /v1/stats", h.stats)
 	return h
 }
 
@@ -315,6 +316,15 @@ func (h *Handler) about(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.e.About())
 }
 
+func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
+	res, err := h.e.Stats(actorOf(r))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (h *Handler) history(w http.ResponseWriter, r *http.Request) {
 	limit := 0
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -401,16 +411,25 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s)
 }
 
+func (h *Handler) check(w http.ResponseWriter, r *http.Request) {
+	var req api.SubmitReq
+	if !h.decode(w, r, h.submitLimit(), &req) {
+		return
+	}
+	res, err := h.e.Check(actorOf(r), r.PathValue("id"), req.Changes)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 	var req api.SubmitReq
 	if !h.decode(w, r, h.submitLimit(), &req) {
 		return
 	}
-	var changes []store.Change
-	if req.Changes != nil {
-		changes = req.Changes
-	}
-	s, err := h.e.Submit(actorOf(r), r.PathValue("id"), changes)
+	s, err := h.e.Submit(actorOf(r), r.PathValue("id"), req.Changes)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -428,7 +447,11 @@ func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) rebase(w http.ResponseWriter, r *http.Request) {
-	res, err := h.e.Rebase(actorOf(r), r.PathValue("id"))
+	var req api.RebaseReq
+	if r.ContentLength != 0 && !h.decode(w, r, h.submitLimit(), &req) {
+		return
+	}
+	res, err := h.e.Rebase(actorOf(r), r.PathValue("id"), req.Changes)
 	if err != nil {
 		h.fail(w, err)
 		return

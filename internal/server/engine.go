@@ -84,7 +84,7 @@ type Engine struct {
 	repo         *gitrepo.Repo
 	store        *store.Store
 	audit        *audit.Log
-	maxFiles     atomic.Int64                    // proposal file limit, replaced with the rules
+	maxFiles     atomic.Int64                   // proposal file limit, replaced with the rules
 	rules        atomic.Pointer[validate.Rules] // replaced when the owner changes the settings
 	lock         *store.Lock
 	props        map[string]*store.Proposal
@@ -94,14 +94,18 @@ type Engine struct {
 	autoApprove  bool   // proposals are applied on submit (guarded by mu)
 	diffView     string // default diff style of the review page (guarded by mu)
 
-	draftRev map[string]uint64  // bumped on every server-side draft write
-	sec      *audit.SecurityLog // rate-limited log of refused attempts
-	inflight map[string]bool    // agents with a submit in progress
-	valSem   chan struct{}      // bounds concurrent validations
-	checked  map[string]bool    // digests whose content passed the full check
+	draftRev map[string]uint64        // bumped on every server-side draft write
+	sec      *audit.SecurityLog       // rate-limited log of refused attempts
+	inflight map[string]bool          // agents with a submit in progress
+	valSem   chan struct{}            // bounds concurrent validations
+	writing  map[string]chan struct{} // agent -> held while a write is scanned
+	checked  map[string]bool          // digests whose content passed the full check
 
 	cacheMu   sync.Mutex
 	treeCache map[string]map[string]gitrepo.Entry
+
+	statsMu sync.Mutex // serializes Stats
+	stats   statsCache
 
 	// StartupWarnings are problems found at startup that did not stop it.
 	StartupWarnings []string
@@ -128,7 +132,7 @@ func Open(cfg config.Config, opts Options) (*Engine, error) {
 	}
 	e := &Engine{cfg: cfg, lock: lock, now: opts.Now, afterCommit: opts.AfterCommit,
 		treeCache: map[string]map[string]gitrepo.Entry{}, draftRev: map[string]uint64{},
-		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), checked: map[string]bool{},
+		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), writing: map[string]chan struct{}{}, checked: map[string]bool{},
 		autoApprove: !st.Approval(), diffView: st.Diff()}
 	if e.now == nil {
 		e.now = time.Now
@@ -381,6 +385,24 @@ func (e *Engine) staleFiles(ctx context.Context, p *store.Proposal, head string)
 	return stale, nil
 }
 
+// staleness lists the files that keep an open proposal from being applied
+// to head: the stale ones or, when nothing it touches changed but it no
+// longer fits the tree (a case-twin folder appeared), all of them (C-2).
+func (e *Engine) staleness(ctx context.Context, p *store.Proposal, head string) ([]string, error) {
+	stale, err := e.staleFiles(ctx, p, head)
+	if err != nil || len(stale) > 0 {
+		return stale, err
+	}
+	conflict, err := e.headConflict(ctx, p, head)
+	if err != nil || !conflict {
+		return nil, err
+	}
+	for _, c := range p.Changes {
+		stale = append(stale, c.Path)
+	}
+	return stale, nil
+}
+
 // related reports whether two paths are the same file on a case-insensitive
 // file system, or one is a folder prefix of the other.
 func related(a, b string) bool {
@@ -421,8 +443,11 @@ func (e *Engine) summary(ctx context.Context, p *store.Proposal, head string, vi
 	// A rebased proposal points to its successor draft; another agent's
 	// draft id is not shown to other agents (drafts stay hidden).
 	if t, ok := e.props[p.SupersededBy]; ok && viewer.Role == auth.RoleAgent &&
-		t.Agent != viewer.Name && t.State == store.StateDraft {
+		t.Agent != viewer.Name && unfinished(t) {
 		s.SupersededBy = ""
+	}
+	for _, u := range p.Unresolved {
+		s.Unresolved = append(s.Unresolved, u.Path)
 	}
 	for _, c := range p.Changes {
 		n := len(c.Content)
@@ -435,24 +460,17 @@ func (e *Engine) summary(ctx context.Context, p *store.Proposal, head string, vi
 		return s, nil
 	}
 	s.ExpiresAt = e.expiresAt(p)
-	stale, err := e.staleFiles(ctx, p, head)
-	if err != nil {
+	var err error
+	if s.StaleFiles, err = e.staleness(ctx, p, head); err != nil {
 		return s, err
 	}
-	s.StaleFiles = stale
-	s.Status = "ready"
-	if len(stale) > 0 {
+	switch {
+	case len(s.StaleFiles) > 0:
 		s.Status = "stale"
-	} else if p.State == store.StatePending {
-		// Nothing it touches changed, but it may no longer fit HEAD (a
-		// case-twin folder appeared): then it cannot be approved and must
-		// be shown as stale so it can be rebased (C-2).
-		if conflict, err := e.headConflict(ctx, p, head); err == nil && conflict {
-			s.Status = "stale"
-			for _, c := range p.Changes {
-				s.StaleFiles = append(s.StaleFiles, c.Path)
-			}
-		}
+	case len(p.Unresolved) > 0:
+		s.Status = "unresolved"
+	default:
+		s.Status = "ready"
 	}
 	for _, o := range e.props {
 		if o.ID == p.ID || o.State != store.StatePending {
@@ -483,7 +501,11 @@ func touchesRelated(p *store.Proposal, path string) bool {
 
 func (e *Engine) detail(ctx context.Context, p *store.Proposal, head string, viewer auth.Actor) (api.Detail, error) {
 	s, err := e.summary(ctx, p, head, viewer)
-	return api.Detail{Summary: s, Changes: append([]store.Change{}, p.Changes...)}, err
+	d := api.Detail{Summary: s, Changes: append([]store.Change{}, p.Changes...)}
+	for _, u := range p.Unresolved {
+		d.UnresolvedFiles = append(d.UnresolvedFiles, u.Change)
+	}
+	return d, err
 }
 
 // visible returns the proposal if the viewer may see it.
@@ -503,6 +525,12 @@ func (e *Engine) visible(a auth.Actor, id string) (*store.Proposal, error) {
 	return nil, newErr(KindNotFound, "proposal not found")
 }
 
+// unfinished reports whether p is work that other agents must not see: a
+// draft, or a draft that lives on under a new id after a rebase.
+func unfinished(p *store.Proposal) bool {
+	return p.State == store.StateDraft || p.State == store.StateSuperseded && p.SubmittedAt.IsZero()
+}
+
 // readable returns the proposal if the viewer may read it (Get only).
 // Agents may read every proposal that has left the draft state, their
 // own in any state. A foreign draft is reported as not found so its
@@ -514,7 +542,7 @@ func (e *Engine) readable(a auth.Actor, id string) (*store.Proposal, error) {
 		return p, nil
 	}
 	if a.Role == auth.RoleAgent {
-		if p, ok := e.props[id]; ok && store.ValidID(id) && p.State != store.StateDraft {
+		if p, ok := e.props[id]; ok && store.ValidID(id) && !unfinished(p) {
 			return p, nil
 		}
 	}
@@ -627,221 +655,6 @@ func (e *Engine) ownOpen(a auth.Actor, event, id string, want store.State) (*sto
 	return p, nil
 }
 
-// WriteChange stores one put/delete in a server-side draft (used by MCP).
-func (e *Engine) WriteChange(a auth.Actor, id string, req api.ChangeReq) (api.Summary, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.expireLocked()
-	p, err := e.ownOpen(a, "write", id, store.StateDraft)
-	if err != nil {
-		return api.Summary{}, err
-	}
-	if err := e.ruleSet().CheckPath(req.Path); err != nil {
-		return api.Summary{}, newErr(KindInvalid, "%s: %v", safe.Line(req.Path, 0), err)
-	}
-	if req.Op != store.OpPut && req.Op != store.OpDelete {
-		return api.Summary{}, newErr(KindInvalid, "op must be put or delete")
-	}
-	if req.Op == store.OpPut && len(req.Content) > e.cfg.Limits.MaxFileBytes {
-		return api.Summary{}, newErr(KindInvalid, "file too large (limit %d bytes)", e.cfg.Limits.MaxFileBytes)
-	}
-	if req.Op == store.OpPut {
-		if err := validate.ContentError(req.Content); err != nil {
-			return api.Summary{}, newErr(KindInvalid, "%s: %v", safe.Line(req.Path, 0), err)
-		}
-	} else if req.Content != "" {
-		return api.Summary{}, newErr(KindInvalid, "delete must not carry content")
-	}
-	if _, used := e.usage(a.Name); used+len(req.Content) > e.cfg.Limits.AgentBytesPerDay {
-		e.refused(a, "write", id, "limit", "daily byte quota reached")
-		return api.Summary{}, newErr(KindLimit, "daily write quota reached for this agent (%d bytes in 24 hours)", e.cfg.Limits.AgentBytesPerDay)
-	}
-	ctx, cancel := gitCtx()
-	defer cancel()
-	bt, err := e.tree(ctx, p.Base)
-	if err != nil {
-		return api.Summary{}, newErr(KindInternal, "%v", err)
-	}
-	var changes []store.Change
-	for _, c := range p.Changes {
-		if c.Path != req.Path {
-			changes = append(changes, c)
-		}
-	}
-	_, inBase := bt[req.Path]
-	switch {
-	case req.Op == store.OpPut:
-		changes = append(changes, store.Change{Path: req.Path, Op: store.OpPut, Content: req.Content})
-	case inBase:
-		changes = append(changes, store.Change{Path: req.Path, Op: store.OpDelete})
-	default:
-		// Deleting a file that only exists in this draft just drops it.
-	}
-	if len(changes) > e.limitFiles() {
-		return api.Summary{}, newErr(KindInvalid, "too many files (limit %d)", e.limitFiles())
-	}
-	total := 0
-	for _, c := range changes {
-		total += len(c.Content)
-	}
-	if total > e.cfg.Limits.MaxTotalBytes {
-		return api.Summary{}, newErr(KindInvalid, "draft too large: %d bytes (limit %d)", total, e.cfg.Limits.MaxTotalBytes)
-	}
-	store.SortChanges(changes)
-	q := p.Clone()
-	q.Changes = changes
-	if q.Changes == nil {
-		q.Changes = []store.Change{}
-	}
-	q.AddWrite(e.now(), len(req.Content))
-	q.UpdatedAt = e.now().UTC()
-	// Bound the stored size too (JSON escaping of quotes and backslashes).
-	if b, err := store.Marshal(q); err != nil || len(b) > maxStoredBytes(e.cfg.Limits.MaxTotalBytes) {
-		return api.Summary{}, newErr(KindInvalid, "draft too large when stored")
-	}
-	if err := e.store.Save(q); err != nil {
-		return api.Summary{}, newErr(KindInternal, "saving proposal: %v", err)
-	}
-	*p = *q
-	e.draftRev[id]++
-	head, _ := e.repo.Head(ctx)
-	return e.summary(ctx, p, head, a)
-}
-
-// normalize strips byte order marks from put content, drops puts
-// identical to the base and sorts the changes.
-func (e *Engine) normalize(ctx context.Context, base string, changes []store.Change) ([]store.Change, error) {
-	var out []store.Change
-	for _, c := range changes {
-		if c.Op == store.OpPut {
-			c.Content = validate.StripBOM(c.Content)
-			old, ok, err := e.readAt(ctx, base, c.Path)
-			if err != nil {
-				return nil, err
-			}
-			if ok && old == c.Content {
-				continue
-			}
-		}
-		out = append(out, c)
-	}
-	store.SortChanges(out)
-	return out, nil
-}
-
-func (e *Engine) check(ctx context.Context, p *store.Proposal, changes []store.Change) (validate.Result, error) {
-	bt, err := e.tree(ctx, p.Base)
-	if err != nil {
-		return validate.Result{}, err
-	}
-	readBase := func(path string) (string, error) {
-		s, _, err := e.readAt(ctx, p.Base, path)
-		return s, err
-	}
-	return e.ruleSet().Check(changes, bt, readBase, p.Scope), nil
-}
-
-// maxStoredBytes bounds a stored proposal file: content plus JSON escaping
-// of quotes/backslashes (control characters are refused) plus metadata.
-func maxStoredBytes(maxTotal int) int { return 2*maxTotal + 256<<10 }
-
-// Submit freezes a draft into a pending proposal with a digest. If
-// changes is nil the server-side draft content is used.
-//
-// The quota is checked and charged in one step under the mutex before any
-// work (and not refunded when the submit is refused), one submit per agent
-// runs at a time, and at most cap(valSem) validations run in parallel. The
-// expensive part (git reads, validation, diff statistics) runs outside the
-// engine mutex; the draft revision is re-checked before the state changes.
-func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Summary, error) {
-	e.mu.Lock()
-	e.expireLocked()
-	p, err := e.ownOpen(a, "submit", id, store.StateDraft)
-	if err != nil {
-		e.mu.Unlock()
-		return api.Summary{}, err
-	}
-	if e.inflight[a.Name] {
-		e.mu.Unlock()
-		e.refused(a, "submit", id, "limit", "another submit in progress")
-		return api.Summary{}, newErr(KindLimit, "another submit of this agent is in progress")
-	}
-	if changes == nil {
-		changes = append([]store.Change(nil), p.Changes...)
-	} else {
-		if len(changes) > e.limitFiles()*2 {
-			e.mu.Unlock()
-			return api.Summary{}, newErr(KindInvalid, "too many files (limit %d)", e.limitFiles())
-		}
-		written := 0
-		for _, c := range changes {
-			written += len(c.Content)
-		}
-		if err := e.reserveQuota(a, "submit", p, written); err != nil {
-			e.mu.Unlock()
-			return api.Summary{}, err
-		}
-	}
-	e.inflight[a.Name] = true
-	rev := e.draftRev[id]
-	frozen := p.Clone() // base and scope are immutable for a draft
-	e.mu.Unlock()
-	defer func() {
-		e.mu.Lock()
-		delete(e.inflight, a.Name)
-		e.mu.Unlock()
-	}()
-
-	ctx, cancel := gitCtx()
-	defer cancel()
-	e.valSem <- struct{}{}
-	norm, err := e.normalize(ctx, frozen.Base, changes)
-	var res validate.Result
-	if err == nil {
-		res, err = e.check(ctx, frozen, norm)
-	}
-	<-e.valSem
-	if err != nil {
-		return api.Summary{}, newErr(KindInternal, "%v", err)
-	}
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if cur, ok := e.props[id]; !ok || cur != p || p.State != store.StateDraft || e.draftRev[id] != rev {
-		return api.Summary{}, newErr(KindConflict, "the draft changed during submit; submit again")
-	}
-	if !res.OK() {
-		e.refused(a, "submit", id, "rejected", res.Errors[0])
-		return api.Summary{}, &Error{Kind: KindInvalid, Msg: "validation failed", Details: res.Errors}
-	}
-	now := e.now().UTC()
-	if err := e.commitState(p, func(q *store.Proposal) {
-		q.Changes = norm
-		q.State = store.StatePending
-		q.SubmittedAt = now
-		q.Warnings = res.Warnings
-		q.Digest = store.ComputeDigest(q)
-	}); err != nil {
-		return api.Summary{}, err
-	}
-	e.checked[p.Digest] = true
-	e.logEvent(a, "submit", id, "ok", fmt.Sprintf("digest=%s files=%d warnings=%d", p.Digest, len(p.Changes), len(p.Warnings)))
-	if e.autoApprove {
-		digest := p.Digest
-		e.mu.Unlock()
-		// The same checks and the same commit path as a manual approval.
-		// A refusal (for example a stale proposal) leaves it pending for
-		// the owner; the submit itself still succeeded.
-		_, aerr := e.Approve(AutoApprover, id, digest)
-		e.mu.Lock()
-		if aerr != nil {
-			e.logEvent(AutoApprover, "auto-approve", id, "failed", safe.Line(aerr.Error(), 300))
-		}
-	}
-	head, _ := e.repo.Head(ctx)
-	return e.summary(ctx, p, head, a)
-}
-
 // AutoApprover is the actor that applies proposals when the owner turned
 // off required approval. It exists only inside the engine: no token maps
 // to it.
@@ -869,7 +682,8 @@ func (e *Engine) Abort(a auth.Actor, id string) (api.Summary, error) {
 
 // headConflict reports whether a proposal no longer fits the HEAD tree
 // structurally (for example a case-twin folder created since the base),
-// even though none of its own paths changed.
+// even though none of its own paths changed. A draft that does not even
+// fit its own base is invalid, not outdated.
 func (e *Engine) headConflict(ctx context.Context, p *store.Proposal, head string) (bool, error) {
 	if head == "" || head == p.Base || len(p.Changes) == 0 {
 		return false, nil
@@ -878,68 +692,16 @@ func (e *Engine) headConflict(ctx context.Context, p *store.Proposal, head strin
 	if err != nil {
 		return false, err
 	}
-	return !e.ruleSet().CheckStructure(p.Changes, ht, p.Scope).OK(), nil
-}
-
-// Rebase supersedes a stale pending proposal and opens a new draft at
-// HEAD that refers to it. The old approval context does not carry over.
-// A proposal that no longer fits HEAD structurally counts as stale (C-2).
-func (e *Engine) Rebase(a auth.Actor, id string) (api.RebaseResp, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.expireLocked()
-	p, err := e.ownOpen(a, "rebase", id, store.StatePending)
-	if err != nil {
-		return api.RebaseResp{}, err
+	if e.ruleSet().CheckStructure(p.Changes, ht, p.Scope).OK() {
+		return false, nil
 	}
-	ctx, cancel := gitCtx()
-	defer cancel()
-	head, err := e.repo.Head(ctx)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	stale, err := e.staleFiles(ctx, p, head)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	if len(stale) == 0 {
-		conflict, err := e.headConflict(ctx, p, head)
-		if err != nil {
-			return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-		}
-		if !conflict {
-			return api.RebaseResp{}, newErr(KindConflict, "proposal is not stale; nothing to rebase")
+	if p.State == store.StateDraft {
+		bt, err := e.tree(ctx, p.Base)
+		if err != nil || !e.ruleSet().CheckStructure(p.Changes, bt, p.Scope).OK() {
+			return false, err
 		}
 	}
-	nid, err := store.NewID()
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	np := &store.Proposal{ID: nid, State: store.StateDraft, Topic: p.Topic, Agent: p.Agent, Scope: p.Scope,
-		Base: head, Supersedes: p.ID, Changes: []store.Change{}, CreatedAt: e.now().UTC()}
-	// Capture the old content for the agent before the closed proposal
-	// drops it.
-	od, err := e.detail(ctx, p, head, a)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	if err := e.save(np); err != nil {
-		return api.RebaseResp{}, err
-	}
-	e.props[nid] = np
-	if err := e.commitState(p, func(q *store.Proposal) {
-		q.State = store.StateSuperseded
-		q.SupersededBy = nid
-	}); err != nil {
-		return api.RebaseResp{}, err
-	}
-	od.State, od.SupersededBy, od.Status, od.StaleFiles = p.State, nid, "", nil
-	e.logEvent(a, "rebase", id, "ok", "new="+nid)
-	ns, err := e.summary(ctx, np, head, a)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	return api.RebaseResp{New: ns, Old: od}, nil
+	return true, nil
 }
 
 var digestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1243,7 +1005,7 @@ func (e *Engine) List(a auth.Actor, filter string, allAgents bool) ([]api.Summar
 	var list []*store.Proposal
 	for _, p := range e.props {
 		if a.Role == auth.RoleAgent && p.Agent != a.Name {
-			if !allAgents || p.State == store.StateDraft {
+			if !allAgents || unfinished(p) {
 				continue
 			}
 		}
@@ -1332,29 +1094,39 @@ func (e *Engine) Review(a auth.Actor, id string) (api.ReviewResp, error) {
 	e.mu.Unlock()
 
 	// The diff (LCS) runs outside the engine mutex.
-	resp := api.ReviewResp{Summary: s, Notice: reviewNotice, Files: []api.ReviewFile{}}
+	files, err := e.reviewFiles(ctx, base, changes, dropped, true)
+	if err != nil {
+		return api.ReviewResp{}, newErr(KindInternal, "%v", err)
+	}
+	resp := api.ReviewResp{Summary: s, Notice: reviewNotice, Files: files}
+	resp.Summary.Topic = safe.Line(resp.Summary.Topic, 0)
+	return resp, nil
+}
+
+// reviewFiles renders every change as a sanitized diff against base, in
+// full length; with full also as a whole-file diff.
+func (e *Engine) reviewFiles(ctx context.Context, base string, changes []store.Change, dropped, full bool) ([]api.ReviewFile, error) {
+	files := []api.ReviewFile{}
 	for _, c := range changes {
 		old, existed, err := e.readAt(ctx, base, c.Path)
 		if err != nil {
-			return api.ReviewResp{}, newErr(KindInternal, "%v", err)
+			return nil, err
 		}
-		var d, full string
+		f := api.ReviewFile{Path: safe.Line(c.Path, 0), Op: c.Op, New: !existed}
 		switch {
 		case dropped:
-			d = "(content is not retained for closed proposals)\n"
+			f.Diff = "(content is not retained for closed proposals)\n"
 		case c.Op == store.OpDelete:
-			d = diff.Unified(old, "", 3)
+			f.Diff = safe.Text(diff.Unified(old, "", 3), 0, 0)
 		default:
-			d = diff.Unified(old, c.Content, 3)
-			full = safe.Text(diff.Whole(old, c.Content), 0, 0)
+			f.Diff = safe.Text(diff.Unified(old, c.Content, 3), 0, 0)
+			if full {
+				f.FullDiff = safe.Text(diff.Whole(old, c.Content), 0, 0)
+			}
 		}
-		resp.Files = append(resp.Files, api.ReviewFile{
-			Path: safe.Line(c.Path, 0), Op: c.Op, New: !existed,
-			Diff: safe.Text(d, 0, 0), FullDiff: full,
-		})
+		files = append(files, f)
 	}
-	resp.Summary.Topic = safe.Line(resp.Summary.Topic, 0)
-	return resp, nil
+	return files, nil
 }
 
 // Status returns head, counts and the proposals visible to a.
@@ -1417,7 +1189,8 @@ func (e *Engine) expireLocked() {
 }
 
 // Recover marks pending proposals whose approval commit is already in
-// HEAD history as applied (crash between commit and state write).
+// HEAD history as applied (crash between commit and state write), and
+// finishes interrupted rebases.
 func (e *Engine) Recover() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1442,7 +1215,7 @@ func (e *Engine) Recover() error {
 		}
 		e.logEvent(system, "recover", p.ID, "ok", "already applied in commit "+c)
 	}
-	return nil
+	return e.finishRebases()
 }
 
 // ReadFile returns a file at HEAD, or as seen through the actor's own
@@ -1473,7 +1246,11 @@ func (e *Engine) ReadFile(a auth.Actor, path, draftID string) (api.FileResp, err
 			return api.FileResp{}, err
 		}
 		if found != nil {
-			return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: found.Content, Deleted: found.Op == store.OpDelete}, nil
+			r := api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: found.Content, Deleted: found.Op == store.OpDelete}
+			if !r.Deleted {
+				r.Version = gitrepo.BlobID(found.Content, commit)
+			}
+			return r, nil
 		}
 	}
 	content, ok, err := e.readAt(ctx, commit, path)
@@ -1483,7 +1260,8 @@ func (e *Engine) ReadFile(a auth.Actor, path, draftID string) (api.FileResp, err
 	if !ok {
 		return api.FileResp{}, newErr(KindNotFound, "file not found")
 	}
-	return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: content}, nil
+	// The id of the content that is returned: the blob id in the tree.
+	return api.FileResp{Commit: commit, Path: path, Draft: draftID, Content: content, Version: gitrepo.BlobID(content, commit)}, nil
 }
 
 // Tree lists the files at HEAD, optionally under a prefix.

@@ -198,14 +198,14 @@ func TestRebase(t *testing.T) {
 	ev := newEnv(t, nil, defaultFiles())
 	a := ev.propose(agent1, "a", put("notes/alpha.md", md("alpha", "one")))
 	b := ev.propose(agent2, "b", put("notes/alpha.md", md("alpha", "two")))
-	_, err := ev.e.Rebase(agent2, b.ID)
+	_, err := ev.e.Rebase(agent2, b.ID, nil)
 	wantKind(t, err, KindConflict) // not stale yet
 	if _, err := ev.e.Approve(owner, a.ID, a.Digest); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ev.e.Rebase(agent1, b.ID)
+	_, err = ev.e.Rebase(agent1, b.ID, nil)
 	wantKind(t, err, KindNotFound) // not the owner of b
-	res, err := ev.e.Rebase(agent2, b.ID)
+	res, err := ev.e.Rebase(agent2, b.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestServerSideDraft(t *testing.T) {
 	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/new.md", Op: "put", Content: md("n", "x")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/beta.md", Op: "delete"}); err != nil {
+	if _, err := ev.e.WriteChange(agent1, d.ID, api.ChangeReq{Path: "notes/beta.md", Op: "delete", Version: ev.read("notes/beta.md", d.ID).Version}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := ev.e.WriteChange(agent2, d.ID, api.ChangeReq{Path: "notes/x.md", Op: "put", Content: md("n", "x")})

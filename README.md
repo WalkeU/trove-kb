@@ -46,13 +46,13 @@ flowchart LR
 ```
 
 1. **Propose.** `trove submit` freezes the proposal: an `id` and a SHA-256 `digest` over base, agent, topic, `supersedes` and the sorted changes. It cannot be edited afterwards.
-2. **Validate.** On submit the server blocks bad paths, invalid content, secrets and missing frontmatter, and attaches warnings.
+2. **Validate.** On submit the server blocks bad paths, invalid content, secrets and missing frontmatter, and attaches warnings. Over MCP each write is checked too: a secret is refused before anything is stored, missing frontmatter is saved and listed in the answer.
 3. **Approve.** `trove review` shows the full diff, never truncated (long reviews: pipe through a pager, `trove review <id> | less -R`). `trove approve <id> --digest <hash>` only applies if the digest matches what was reviewed.
 4. **Commit.** Under one mutex: digest recomputed from stored content, staleness and validation rechecked on base and current HEAD, commit built with a temporary index, `diff-tree` must equal the proposed paths, audit line written, then `update-ref` compare-and-swap. If anything fails, nothing is applied.
 
 Also:
 
-- **File-level staleness.** `ready` / `stale` is computed on every read against the fresh HEAD (a touched file, its parent or child path, or a case twin changed). Stale proposals are rebased with `trove rebase <id>`.
+- **File-level staleness.** `ready` / `stale` is computed on every read against the fresh HEAD (a touched file, its parent or child path, or a case twin changed). Submit refuses a stale draft (409 with the files and the next step) and keeps it; a pending proposal can still become stale later. Stale proposals and drafts with an old base are rebased with `trove rebase <id>`: the old one becomes `superseded` and a new draft opens at HEAD, with its own check, digest and review. Files nothing touched since the old base are carried over. A stale file is not carried over (that would revert an approved change); the answer gives why, the diff of what changed in the knowledge base, the agent's own change and its old version, and the file is kept in the new draft as `unresolved`. Check and submit are refused until each one is rewritten, edited or deleted, or dropped with `trove drop <path>` (the knowledge base file stays; a local change of it is undone and kept in `.trove/dropped/<id>/`). If the knowledge base already holds the proposed content, the file needs nothing. Repeating the rebase of a superseded proposal returns the same new draft. There is no line-level merge. The CLI copies the old content to `.trove/rebase/<id>/` first; an interrupted rebase is recorded in `.trove/state.json` and `sync`, `begin`, `submit`, `drop` refuse until `trove rebase <id>` is run again. Files edited in between are never overwritten.
 - **No queue.** Pending proposals are an unordered set; any `ready` one can be approved in any order. Overlaps are flagged, not blocked.
 - **Hash-chained audit.** `<data>/audit.jsonl`, canonical JSON lines, checked by `trove audit verify`.
 - **Small.** One Go binary (server, client, MCP gateway), standard library only, shells out to `git`.
@@ -121,7 +121,7 @@ mkdir -p ~/kb-mirror
 trove sync --dir ~/kb-mirror
 trove begin "backup retention" --scope runbooks
 # edit files in the mirror
-trove submit --dry-run
+trove submit --dry-run   # asks the server: files, errors, warnings, diff; changes nothing
 trove submit
 ```
 
@@ -152,14 +152,14 @@ One role per token. The server stores only the SHA-256 hash of each token.
 | Role | Can | Cannot | Where it lives |
 |---|---|---|---|
 | `reader` | `sync`, `status`, search, read | open or submit proposals | background assistants, read-only tools |
-| `agent` | read, plus own drafts: `begin`, `submit`, `rebase`, `abort`, `list` (own; `--all-agents` adds other agents' submitted proposals), `show <id>` (read-only) | approve, reject, import, change other agents' proposals, see their drafts | the agent's environment |
+| `agent` | read, plus own drafts: `begin`, `submit`, `rebase`, `drop`, `abort`, `list` (own; `--all-agents` adds other agents' submitted proposals), `show <id>` (read-only) | approve, reject, import, change other agents' proposals, see their drafts | the agent's environment |
 | `approver` | `review`, `approve`, `reject`, `import`, `audit verify --remote` | treat it as full write access | the owner's machine only, never an agent environment |
 
 Client token variables are separate on purpose:
 
 | Variable | Token | Used by |
 |---|---|---|
-| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent or reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `abort`, `instructions`, `mcp` |
+| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent or reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `drop`, `abort`, `instructions`, `mcp` |
 | `TROVE_APPROVER_TOKEN` / `TROVE_APPROVER_TOKEN_FILE` | approver | only `review`, `approve`, `reject`, `import`, `audit verify --remote` |
 
 ## Security model
@@ -206,7 +206,8 @@ Full threat model: [SECURITY.md](SECURITY.md).
 - **Sign in:** use the owner password on a laptop, phone or other browser. The server uses Argon2id (19 MiB, 2 iterations, parallelism 1, random salt). Passwords and raw session credentials are never logged.
 - **Session:** opaque access and refresh tokens are held in `HttpOnly; SameSite=Strict; Path=/` cookies. HTTPS uses `Secure` and `__Host-` cookie names. Plain HTTP uses separate non-Secure `trove-http-*` cookie names because browsers reject `Secure` cookies on HTTP; an HTTP session never authenticates an HTTPS request or the other way round. JavaScript never receives session tokens and uses no localStorage or sessionStorage. Access lasts 10 minutes; refresh has a fixed 7-day limit and rotates on every refresh. Reuse of a consumed refresh token revokes its session family. A bounded 5-second exact-pair retry window handles concurrent browser requests without extending the session.
 - **Account:** change the password or sign out all devices from the Account page. Password changes revoke all sessions. The UI signs out the current session after 30 minutes without activity. At most 16 device sessions are retained.
-- **Settings:** the owner can edit the allowed folders, the allowed extensions, the max files per proposal, whether proposals need approval and the default diff view of the review page (unified or split) on the Settings page. Approval is required by default; when it is turned off, a proposal that passes every validation check (paths, extensions, size, frontmatter, secret scan) is applied on submit through the same commit path as a manual approval, by the internal `auto-approve` actor (audited, `Trove-Approver: auto-approve` trailer), and one that cannot be applied (for example a stale proposal) stays pending for the owner. The values are saved to `<data_dir>/settings.json`, which overrides the same keys of `trove.json` (the hand-written config is never rewritten and may be read-only). They apply at once without a restart and each change is written to the audit log (`settings`). Before saving, a dry run (`PUT /v1/settings?dry_run=1`) warns about conflicts: folders or extensions that still have files in the knowledge base, and open proposals that could no longer be approved. A damaged `settings.json` stops startup (fail closed). Like approve and reject, saving needs the owner browser session once a password is set. The same page can rename a top-level folder (`POST /v1/folders/rename`, `?dry_run=1` first): all files move in one commit made by the owner, the allowed folder list follows, an existing target folder is never merged into, and links inside notes are not rewritten (the dry run lists the files that mention the old path).
+- **Settings:** the owner can edit the allowed folders, the allowed extensions, the max files per proposal, whether proposals need approval and the default diff view of the review page (unified or split) on the Settings page. Approval is required by default; when it is turned off, a proposal that passes every validation check (paths, extensions, size, frontmatter, secret scan) is applied on submit through the same commit path as a manual approval, by the internal `auto-approve` actor (audited, `Trove-Approver: auto-approve` trailer), and one that cannot be applied (for example because another approval came in at the same moment) stays pending for the owner. The values are saved to `<data_dir>/settings.json`, which overrides the same keys of `trove.json` (the hand-written config is never rewritten and may be read-only). They apply at once without a restart and each change is written to the audit log (`settings`). Before saving, a dry run (`PUT /v1/settings?dry_run=1`) warns about conflicts: folders or extensions that still have files in the knowledge base, and open proposals that could no longer be approved. A damaged `settings.json` stops startup (fail closed). Like approve and reject, saving needs the owner browser session once a password is set. The same page can rename a top-level folder (`POST /v1/folders/rename`, `?dry_run=1` first): all files move in one commit made by the owner, the allowed folder list follows, an existing target folder is never merged into, and links inside notes are not rewritten (the dry run lists the files that mention the old path).
+- **Home page:** number of files, words, characters and changes, a one-year activity chart (changes per day) and a few facts such as the longest file, the busiest day and the most active agent.
 - **Read and approve:** folder tree, rendered markdown/source, file name and content search, wikilinks, full proposal diffs, warnings, digest, Approve and Reject. Approval still sends the exact reviewed digest and refuses changed or stale proposals.
 - **API compatibility:** agent and reader bearer tokens continue to work. After owner password setup, raw approver bearer tokens can no longer approve or reject: use the owner browser session. They remain available for the other existing owner CLI operations. Keep those administrative tokens away from agents.
 - **Browser trust:** a password session does not prove that a human clicked Approve. An agent or malicious extension controlling an authenticated browser can act through it even though HttpOnly prevents token extraction. Use an owner browser/profile that agents cannot control. See [SECURITY.md](SECURITY.md).
@@ -236,7 +237,9 @@ Keep the backup protected and do not restore it to recover a session: it contain
 
 `trove mcp` is a stdio MCP server that runs with an agent (or reader) token. It **refuses to start with an approver token**.
 
-Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_delete`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
+Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_drop`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
+
+`trove_read` returns the file `version`. Writing or deleting an existing file needs the version the change was made from; if the file changed since, the call fails with 409 and nothing is saved, so an agent cannot silently revert an approved change. `trove_edit` replaces one piece of text and keeps the rest of the file. `trove_check` runs the submit validation on the draft and returns errors, warnings, stale files and the escaped diff, without changing anything; show it to the user before `trove_submit`. `trove_rebase` also takes own drafts with an old base and returns the new draft with the files that need a decision; `trove_drop` (draft, path) takes a file out of the draft. Update the server first, then the clients (an older `trove mcp` cannot write existing files on a newer server).
 
 There is no approve, reject, import or review over MCP. Max message size is 8 MiB. Agents get their rules from `trove instructions` (the embedded [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 

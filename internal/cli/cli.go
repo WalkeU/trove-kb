@@ -27,6 +27,7 @@ import (
 	"trove/internal/mcp"
 	"trove/internal/safe"
 	"trove/internal/server"
+	"trove/internal/store"
 )
 
 const usage = `trove: approval-gated knowledge base for AI agents
@@ -46,10 +47,11 @@ non-loopback host needs --insecure-http or TROVE_INSECURE_HTTP=1):
   trove sync                                 download HEAD into the mirror
   trove status                               local and server state
   trove begin "<topic>" [--scope a,b]        open a draft (agent)
-  trove submit [--draft id] [--dry-run] [paths...]   submit local changes (agent)
+  trove submit [--draft id] [--dry-run] [paths...]   submit local changes (agent); --dry-run only checks and shows the diff
   trove list [--state s] [--all-agents]      list proposals (own for agents; --all-agents adds other agents' non-draft ones)
   trove show <id>                            show a proposal with its content (read-only)
-  trove rebase <id>                          rebase a stale proposal (agent)
+  trove rebase <id>                          move an outdated draft or stale proposal to the current files (agent)
+  trove drop [--draft id] <path>...          take files out of the draft; they stay as in the knowledge base (agent)
   trove abort <id>                           withdraw a draft or proposal (agent)
   trove review [id]                          list or review proposals (approver)
   trove approve <id> --digest <sha256>       approve (approver)
@@ -98,6 +100,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		err = e.show(rest)
 	case "rebase":
 		err = e.rebase(rest)
+	case "drop":
+		err = e.drop(rest)
 	case "abort":
 		err = e.abort(rest)
 	case "review":
@@ -455,6 +459,9 @@ func (e *env) status(args []string) error {
 			}
 			fmt.Fprintf(e.out, "  %-8s %s (%s)\n", m.Kind, line(m.Path), line(cov))
 		}
+		if r := ws.State.Rebase; r != nil {
+			fmt.Fprintf(e.out, "  interrupted rebase: run trove rebase %s to finish it\n", line(r.ID))
+		}
 		for id, base := range ws.State.Drafts {
 			fmt.Fprintf(e.out, "  open draft %s (base %s)\n", line(id), line(short(base)))
 		}
@@ -502,7 +509,7 @@ func (e *env) begin(args []string) error {
 	}
 	fmt.Fprintf(e.out, "draft %s opened (base %s)\n", line(s.ID), line(short(s.Base)))
 	if head, err := cl.Head(); err == nil && head != ws.State.Commit {
-		fmt.Fprintln(e.out, "note: the mirror is behind HEAD; changes to files modified since then will be stale")
+		fmt.Fprintln(e.out, "note: the mirror is behind HEAD; if you change a file that was modified since then, the draft has to be rebased (trove rebase) before it can be submitted")
 	}
 	return nil
 }
@@ -510,7 +517,7 @@ func (e *env) begin(args []string) error {
 func (e *env) submit(args []string) error {
 	fs := newFlags("submit")
 	draft := fs.String("draft", "", "draft id (default: the only open draft)")
-	dry := fs.Bool("dry-run", false, "only show what would be submitted")
+	dry := fs.Bool("dry-run", false, "submit nothing: let the server check the changes and show the problems and the diff")
 	var cf clientFlags
 	cf.register(fs)
 	pos, err := parse(fs, args)
@@ -532,6 +539,22 @@ func (e *env) submit(args []string) error {
 		for _, c := range changes {
 			fmt.Fprintf(e.out, "%-6s %s (%d bytes)\n", c.Op, line(c.Path), len(c.Content))
 		}
+		if len(changes) == 0 {
+			return nil
+		}
+		if len(ws.State.Drafts) == 0 {
+			fmt.Fprintln(e.out, "no open draft: run trove begin \"<topic>\" to check these changes on the server")
+			return nil
+		}
+		res, err := client.Check(cl, ws, *draft, pos)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.out, "\n%s\n", client.CheckText(res))
+		if !res.OK {
+			return fmt.Errorf("the check found problems; nothing was submitted")
+		}
+		fmt.Fprintln(e.out, "dry run: nothing was submitted")
 		return nil
 	}
 	s, err := client.Submit(cl, ws, *draft, pos)
@@ -545,7 +568,14 @@ func (e *env) submit(args []string) error {
 	for _, w := range s.Warnings {
 		fmt.Fprintf(e.out, "  warning: %s\n", line(w))
 	}
-	fmt.Fprintln(e.out, "the owner reviews and approves it; there is nothing more to do here")
+	switch {
+	case s.State == store.StateApplied:
+		fmt.Fprintln(e.out, "applied without review (the owner turned approval off); run trove sync to update the mirror")
+	case s.Status == "stale": // an older server, or an approval right after the submit
+		fmt.Fprintf(e.out, "it is stale and cannot be approved: run trove rebase %s\n", line(s.ID))
+	default:
+		fmt.Fprintln(e.out, "the owner reviews and approves it; there is nothing more to do here")
+	}
 	return nil
 }
 
@@ -636,15 +666,42 @@ func (e *env) rebase(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, ref, err := client.Rebase(cl, ws, id)
-	if ref != "" {
-		fmt.Fprintf(e.out, "old proposal content saved for reference in %s\n", line(ref))
-	}
+	res, err := client.Rebase(cl, ws, id)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(e.out, "proposal %s superseded; new draft %s at %s\n", line(id), line(res.New.ID), line(short(res.New.Base)))
-	fmt.Fprintln(e.out, "redo the change on the fresh files, then run trove submit")
+	fmt.Fprintln(e.out, client.RebaseText(res.RebaseResp, res.Dir))
+	fmt.Fprintln(e.out, "next: trove submit --dry-run, then trove submit")
+	return nil
+}
+
+func (e *env) drop(args []string) error {
+	fs := newFlags("drop")
+	draft := fs.String("draft", "", "draft id (default: the only open draft)")
+	var cf clientFlags
+	cf.register(fs)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: trove drop [--draft id] <path>...")
+	}
+	ws, cl, err := cf.workspace()
+	if err != nil {
+		return err
+	}
+	s, err := client.Drop(cl, ws, *draft, pos)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(e.out, "dropped %d file(s) from draft %s\n", len(pos), line(s.ID))
+	if _, err := os.Stat(ws.DropDir(s.ID)); err == nil {
+		fmt.Fprintf(e.out, "your versions of them are saved in %s\n", line(ws.DropDir(s.ID)))
+	}
+	for _, p := range s.Unresolved {
+		fmt.Fprintf(e.out, "  still open: %s\n", line(p))
+	}
 	return nil
 }
 

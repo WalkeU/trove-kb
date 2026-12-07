@@ -20,7 +20,8 @@ func (ev *env) openDraft(a auth.Actor, topic, path string) api.Summary {
 	if err != nil {
 		ev.t.Fatalf("begin: %v", err)
 	}
-	if _, err := ev.e.WriteChange(a, d.ID, api.ChangeReq{Path: path, Op: store.OpPut, Content: md(topic, "draft body")}); err != nil {
+	cur, _ := ev.e.ReadFile(a, path, d.ID) // no version for a new file
+	if _, err := ev.e.WriteChange(a, d.ID, api.ChangeReq{Path: path, Op: store.OpPut, Content: md(topic, "draft body"), Version: cur.Version}); err != nil {
 		ev.t.Fatalf("write: %v", err)
 	}
 	return d
@@ -82,7 +83,7 @@ func TestCrossReadHidesOverlapIDsAndSuccessorDraft(t *testing.T) {
 	if _, err := ev.e.Approve(owner, b.ID, b.Digest); err != nil {
 		t.Fatal(err)
 	}
-	rb, err := ev.e.Rebase(agent1, a.ID)
+	rb, err := ev.e.Rebase(agent1, a.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestCrossReadDoesNotGrantWrites(t *testing.T) {
 		wantKind(t, err, KindNotFound)
 		_, err = ev.e.Abort(agent2, id)
 		wantKind(t, err, KindNotFound)
-		_, err = ev.e.Rebase(agent2, id)
+		_, err = ev.e.Rebase(agent2, id, nil)
 		wantKind(t, err, KindNotFound)
 		_, err = ev.e.ReadFile(agent2, "notes/alpha.md", id)
 		wantKind(t, err, KindNotFound)
