@@ -141,21 +141,39 @@ func Begin(c *Client, w *Workspace, topic string, scope []string) (api.Summary, 
 	return s, w.Save()
 }
 
-// Submit sends the local modifications as the content of a draft.
-func Submit(c *Client, w *Workspace, draftID string, paths []string) (api.Summary, error) {
+// draftContent picks the draft and builds the change set to send for it.
+func draftContent(w *Workspace, draftID string, paths []string) (string, []store.Change, error) {
 	id, err := PickDraft(w, draftID)
 	if err != nil {
-		return api.Summary{}, err
+		return "", nil, err
 	}
 	if base := w.State.Drafts[id]; base != w.State.Commit {
-		return api.Summary{}, fmt.Errorf("draft %s is based on %s but the mirror is at %s; abort it and begin again", id, short(base), short(w.State.Commit))
+		return "", nil, fmt.Errorf("draft %s is based on %s but the mirror is at %s; abort it and begin again", id, short(base), short(w.State.Commit))
 	}
 	changes, err := PendingChanges(w, paths)
 	if err != nil {
-		return api.Summary{}, err
+		return "", nil, err
 	}
 	if len(changes) == 0 {
-		return api.Summary{}, fmt.Errorf("no local changes to submit")
+		return "", nil, fmt.Errorf("no local changes to submit")
+	}
+	return id, changes, nil
+}
+
+// Check asks the server what a Submit with the same arguments would find.
+func Check(c *Client, w *Workspace, draftID string, paths []string) (api.CheckResp, error) {
+	id, changes, err := draftContent(w, draftID, paths)
+	if err != nil {
+		return api.CheckResp{}, err
+	}
+	return c.Check(id, changes)
+}
+
+// Submit sends the local modifications as the content of a draft.
+func Submit(c *Client, w *Workspace, draftID string, paths []string) (api.Summary, error) {
+	id, changes, err := draftContent(w, draftID, paths)
+	if err != nil {
+		return api.Summary{}, err
 	}
 	s, err := c.Submit(id, changes)
 	if err != nil {

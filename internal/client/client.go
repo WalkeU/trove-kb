@@ -193,6 +193,20 @@ func (c *Client) WriteChange(id string, req api.ChangeReq) (api.ChangeResp, erro
 	return r, err
 }
 
+// Check reports what Submit would find, with the diff. nil changes means
+// "use the server-side draft".
+func (c *Client) Check(id string, changes []store.Change) (api.CheckResp, error) {
+	var r api.CheckResp
+	err := c.call("POST", pid(id)+"/check", nil, api.SubmitReq{Changes: changes}, &r)
+	var ae *APIError
+	// The router of an older server answers in plain text; the API itself
+	// always names the proposal.
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && strings.Contains(ae.Message, "page not found") {
+		return r, fmt.Errorf("the server is older than this trove client and cannot check a draft; update the server")
+	}
+	return r, err
+}
+
 // Submit freezes a draft. nil changes means "use the server-side draft".
 func (c *Client) Submit(id string, changes []store.Change) (api.Summary, error) {
 	var s api.Summary

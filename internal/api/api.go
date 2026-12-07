@@ -104,10 +104,22 @@ type ChangeResp struct {
 	Version string `json:"version,omitempty"`
 }
 
-// SubmitReq freezes a draft. If Changes is nil, the server-side draft
+// SubmitReq freezes (or, for a check, only validates) a draft. If Changes is nil, the server-side draft
 // content is used; otherwise it replaces the draft content.
 type SubmitReq struct {
 	Changes []store.Change `json:"changes"`
+}
+
+// CheckResp is what a submit of the same content would find, without
+// submitting it. Summary shows the checked files, with the warnings, the
+// stale files and the overlap.
+type CheckResp struct {
+	OK      bool     `json:"ok"` // a submit would be accepted now
+	Errors  []string `json:"errors,omitempty"`
+	Summary Summary  `json:"summary"`
+	// Files holds the diff against the base of the draft, sanitized like a review.
+	Files  []ReviewFile `json:"files"`
+	Notice string       `json:"notice"`
 }
 
 // ApproveReq must carry the digest shown by review.
