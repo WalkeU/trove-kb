@@ -94,11 +94,12 @@ type Engine struct {
 	autoApprove  bool   // proposals are applied on submit (guarded by mu)
 	diffView     string // default diff style of the review page (guarded by mu)
 
-	draftRev map[string]uint64  // bumped on every server-side draft write
-	sec      *audit.SecurityLog // rate-limited log of refused attempts
-	inflight map[string]bool    // agents with a submit in progress
-	valSem   chan struct{}      // bounds concurrent validations
-	checked  map[string]bool    // digests whose content passed the full check
+	draftRev map[string]uint64        // bumped on every server-side draft write
+	sec      *audit.SecurityLog       // rate-limited log of refused attempts
+	inflight map[string]bool          // agents with a submit in progress
+	valSem   chan struct{}            // bounds concurrent validations
+	writing  map[string]chan struct{} // agent -> held while a write is scanned
+	checked  map[string]bool          // digests whose content passed the full check
 
 	cacheMu   sync.Mutex
 	treeCache map[string]map[string]gitrepo.Entry
@@ -131,7 +132,7 @@ func Open(cfg config.Config, opts Options) (*Engine, error) {
 	}
 	e := &Engine{cfg: cfg, lock: lock, now: opts.Now, afterCommit: opts.AfterCommit,
 		treeCache: map[string]map[string]gitrepo.Entry{}, draftRev: map[string]uint64{},
-		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), checked: map[string]bool{},
+		inflight: map[string]bool{}, valSem: make(chan struct{}, 4), writing: map[string]chan struct{}{}, checked: map[string]bool{},
 		autoApprove: !st.Approval(), diffView: st.Diff()}
 	if e.now == nil {
 		e.now = time.Now

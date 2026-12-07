@@ -40,6 +40,9 @@ func (e *Engine) Rebase(a auth.Actor, id string, changes []store.Change) (api.Re
 		if changes, err = e.storable(changes); err != nil {
 			return api.RebaseResp{}, err
 		}
+		if err = e.scanWrites(ctx, a, "rebase", id, changes); err != nil {
+			return api.RebaseResp{}, err
+		}
 	}
 	resp, np, err := e.rebase(ctx, a, id, in, changes)
 	if err != nil {
@@ -97,7 +100,7 @@ func (e *Engine) storable(changes []store.Change) ([]store.Change, error) {
 		}
 		seen[c.Path] = true
 		total += len(c.Content)
-		out = append(out, store.Change{Path: c.Path, Op: c.Op, Content: c.Content})
+		out = append(out, store.Change{Path: c.Path, Op: c.Op, Content: validate.StripBOM(c.Content)})
 	}
 	if total > e.cfg.Limits.MaxTotalBytes {
 		return nil, newErr(KindInvalid, "draft too large: %d bytes (limit %d)", total, e.cfg.Limits.MaxTotalBytes)

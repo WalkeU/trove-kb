@@ -290,9 +290,7 @@ func (r *Rules) check(changes []store.Change, base map[string]gitrepo.Entry, rea
 			continue
 		}
 		if content {
-			for _, s := range r.Secrets(p) {
-				errf("%s: the path looks like it contains a secret (%s)", shown, strings.TrimPrefix(s, "line 1: "))
-			}
+			res.Errors = append(res.Errors, r.pathSecrets(p)...)
 		}
 		if i := strings.IndexByte(p, '/'); i > 0 {
 			topDirs[p[:i]] = true
@@ -335,21 +333,8 @@ func (r *Rules) check(changes []store.Change, base map[string]gitrepo.Entry, rea
 				errf("%s: %v", shown, err)
 				continue
 			}
-			if strings.HasSuffix(p, ".md") && !r.exempt[p] && len(r.v.FrontmatterFields) > 0 {
-				fm, ok := Frontmatter(c.Content)
-				if !ok {
-					errf("%s: missing frontmatter (--- block with %s)", shown, strings.Join(r.v.FrontmatterFields, ", "))
-				} else {
-					for _, f := range r.v.FrontmatterFields {
-						if strings.TrimSpace(fm[f]) == "" {
-							errf("%s: frontmatter field %q is missing or empty", shown, f)
-						}
-					}
-				}
-			}
-			for _, s := range r.SecretsFor(p, c.Content) {
-				errf("%s: possible secret, %s", shown, s)
-			}
+			res.Errors = append(res.Errors, r.FrontmatterErrors(p, c.Content)...)
+			res.Errors = append(res.Errors, r.contentSecrets(p, c.Content)...)
 			for _, s := range r.SecretWarnings(c.Content) {
 				warnf("%s: %s", shown, s)
 			}
@@ -380,6 +365,45 @@ func (r *Rules) check(changes []store.Change, base map[string]gitrepo.Entry, rea
 		warnf("the agent declared a scope of %d folders (%s)", len(scope), strings.Join(scope, ", "))
 	}
 	return res
+}
+
+// FrontmatterErrors lists what is missing from the frontmatter of a note.
+func (r *Rules) FrontmatterErrors(path, content string) []string {
+	if !strings.HasSuffix(path, ".md") || r.exempt[path] || len(r.v.FrontmatterFields) == 0 {
+		return nil
+	}
+	shown := safe.Line(path, 0)
+	fm, ok := Frontmatter(content)
+	if !ok {
+		return []string{fmt.Sprintf("%s: missing frontmatter (--- block with %s)", shown, strings.Join(r.v.FrontmatterFields, ", "))}
+	}
+	var out []string
+	for _, f := range r.v.FrontmatterFields {
+		if strings.TrimSpace(fm[f]) == "" {
+			out = append(out, fmt.Sprintf("%s: frontmatter field %q is missing or empty", shown, f))
+		}
+	}
+	return out
+}
+
+// SecretErrors lists the possible secrets in the path and the content of a
+// file, as Check reports them.
+func (r *Rules) SecretErrors(path, content string) []string {
+	return append(r.pathSecrets(path), r.contentSecrets(path, content)...)
+}
+
+func (r *Rules) pathSecrets(path string) (out []string) {
+	for _, s := range r.Secrets(path) {
+		out = append(out, fmt.Sprintf("%s: the path looks like it contains a secret (%s)", safe.Line(path, 0), strings.TrimPrefix(s, "line 1: ")))
+	}
+	return out
+}
+
+func (r *Rules) contentSecrets(path, content string) (out []string) {
+	for _, s := range r.SecretsFor(path, content) {
+		out = append(out, fmt.Sprintf("%s: possible secret, %s", safe.Line(path, 0), s))
+	}
+	return out
 }
 
 func inScope(p string, scope []string) bool {

@@ -240,7 +240,9 @@ func (e *Engine) Submit(a auth.Actor, id string, changes []store.Change) (api.Su
 			"the draft is stale, the files below changed in the knowledge base since its base; nothing was submitted, the draft is kept. Next step: rebase it (trove rebase %s, or trove_rebase), make your change on the current text of these files, submit the new draft", id)}
 	}
 	if !res.OK() {
-		e.refused(a, "submit", id, "rejected", res.Errors[0])
+		// The findings are not logged: they quote paths, which may contain
+		// the secret.
+		e.refused(a, "submit", id, "rejected", fmt.Sprintf("validation failed, %d problem(s)", len(res.Errors)))
 		return api.Summary{}, &Error{Kind: KindInvalid, Msg: "validation failed", Details: res.Errors}
 	}
 	now := e.now().UTC()
