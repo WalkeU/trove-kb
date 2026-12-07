@@ -293,14 +293,13 @@ func TestSettingsApprovalAndDiffView(t *testing.T) {
 		t.Fatal("an invalid submit was committed")
 	}
 
-	// A stale proposal is not applied: it stays pending for the owner.
+	// A stale draft is refused like with approval: the agent has to rebase it.
 	d1, _ := ev.e.Begin(agent1, api.BeginReq{Topic: "first"})
 	ev.propose(agent2, "second", put("notes/alpha.md", md("alpha", "changed by agent2")))
-	s1, err := ev.e.Submit(agent1, d1.ID, []store.Change{put("notes/alpha.md", md("alpha", "changed by agent1"))})
-	if err != nil {
-		t.Fatalf("submit of a stale proposal must still succeed: %v", err)
-	}
-	if ev.state(s1.ID) != store.StatePending {
-		t.Fatalf("stale proposal state = %s, want pending", ev.state(s1.ID))
+	commits = ev.commits()
+	_, err = ev.e.Submit(agent1, d1.ID, []store.Change{put("notes/alpha.md", md("alpha", "changed by agent1"))})
+	wantKind(t, err, KindConflict)
+	if ev.state(d1.ID) != store.StateDraft || ev.commits() != commits {
+		t.Fatalf("stale draft: state %s, %d new commits", ev.state(d1.ID), ev.commits()-commits)
 	}
 }

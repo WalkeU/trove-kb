@@ -27,6 +27,7 @@ import (
 	"trove/internal/mcp"
 	"trove/internal/safe"
 	"trove/internal/server"
+	"trove/internal/store"
 )
 
 const usage = `trove: approval-gated knowledge base for AI agents
@@ -508,7 +509,7 @@ func (e *env) begin(args []string) error {
 	}
 	fmt.Fprintf(e.out, "draft %s opened (base %s)\n", line(s.ID), line(short(s.Base)))
 	if head, err := cl.Head(); err == nil && head != ws.State.Commit {
-		fmt.Fprintln(e.out, "note: the mirror is behind HEAD; changes to files modified since then will be stale")
+		fmt.Fprintln(e.out, "note: the mirror is behind HEAD; if you change a file that was modified since then, the draft has to be rebased (trove rebase) before it can be submitted")
 	}
 	return nil
 }
@@ -567,7 +568,14 @@ func (e *env) submit(args []string) error {
 	for _, w := range s.Warnings {
 		fmt.Fprintf(e.out, "  warning: %s\n", line(w))
 	}
-	fmt.Fprintln(e.out, "the owner reviews and approves it; there is nothing more to do here")
+	switch {
+	case s.State == store.StateApplied:
+		fmt.Fprintln(e.out, "applied without review (the owner turned approval off); run trove sync to update the mirror")
+	case s.Status == "stale": // an older server, or an approval right after the submit
+		fmt.Fprintf(e.out, "it is stale and cannot be approved: run trove rebase %s\n", line(s.ID))
+	default:
+		fmt.Fprintln(e.out, "the owner reviews and approves it; there is nothing more to do here")
+	}
 	return nil
 }
 

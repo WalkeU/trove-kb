@@ -29,11 +29,14 @@ func CheckText(r api.CheckResp) string {
 	if r.OK {
 		b.WriteString("result: OK, this can be submitted\n")
 	} else {
-		b.WriteString("result: NOT OK, a submit would be refused or could not be approved\n")
+		b.WriteString("result: NOT OK, a submit would be refused\n")
 	}
 	fmt.Fprintf(&b, "draft:  %s\ntopic:  %s\n", line(s.ID), line(s.Topic))
 	list("errors", r.Errors)
 	list("stale files (they changed in the knowledge base since the base of this draft)", s.StaleFiles)
+	if len(s.StaleFiles) > 0 {
+		fmt.Fprintf(&b, "  next step: rebase the draft (trove rebase %s, or trove_rebase)\n", line(s.ID))
+	}
 	list("warnings", s.Warnings)
 	if s.OverlapCount > 0 {
 		fmt.Fprintf(&b, "overlap: %d other pending proposal(s) touch the same file(s)\n", s.OverlapCount)

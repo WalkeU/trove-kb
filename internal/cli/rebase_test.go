@@ -88,6 +88,7 @@ func TestRebaseDraftFlow(t *testing.T) {
 	f.land()
 	before := f.files()
 	f.fails([]string{"stale files"}, "submit", "--dry-run")
+	f.fails([]string{"runbooks/a.md", "trove rebase " + id}, "submit")
 	f.fails([]string{"refusing to overwrite"}, "sync")
 	f.want("after refused commands", before)
 
