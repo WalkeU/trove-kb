@@ -442,8 +442,11 @@ func (e *Engine) summary(ctx context.Context, p *store.Proposal, head string, vi
 	// A rebased proposal points to its successor draft; another agent's
 	// draft id is not shown to other agents (drafts stay hidden).
 	if t, ok := e.props[p.SupersededBy]; ok && viewer.Role == auth.RoleAgent &&
-		t.Agent != viewer.Name && t.State == store.StateDraft {
+		t.Agent != viewer.Name && unfinished(t) {
 		s.SupersededBy = ""
+	}
+	for _, u := range p.Unresolved {
+		s.Unresolved = append(s.Unresolved, u.Path)
 	}
 	for _, c := range p.Changes {
 		n := len(c.Content)
@@ -460,9 +463,13 @@ func (e *Engine) summary(ctx context.Context, p *store.Proposal, head string, vi
 	if s.StaleFiles, err = e.staleness(ctx, p, head); err != nil {
 		return s, err
 	}
-	s.Status = "ready"
-	if len(s.StaleFiles) > 0 {
+	switch {
+	case len(s.StaleFiles) > 0:
 		s.Status = "stale"
+	case len(p.Unresolved) > 0:
+		s.Status = "unresolved"
+	default:
+		s.Status = "ready"
 	}
 	for _, o := range e.props {
 		if o.ID == p.ID || o.State != store.StatePending {
@@ -493,7 +500,11 @@ func touchesRelated(p *store.Proposal, path string) bool {
 
 func (e *Engine) detail(ctx context.Context, p *store.Proposal, head string, viewer auth.Actor) (api.Detail, error) {
 	s, err := e.summary(ctx, p, head, viewer)
-	return api.Detail{Summary: s, Changes: append([]store.Change{}, p.Changes...)}, err
+	d := api.Detail{Summary: s, Changes: append([]store.Change{}, p.Changes...)}
+	for _, u := range p.Unresolved {
+		d.UnresolvedFiles = append(d.UnresolvedFiles, u.Change)
+	}
+	return d, err
 }
 
 // visible returns the proposal if the viewer may see it.
@@ -513,6 +524,12 @@ func (e *Engine) visible(a auth.Actor, id string) (*store.Proposal, error) {
 	return nil, newErr(KindNotFound, "proposal not found")
 }
 
+// unfinished reports whether p is work that other agents must not see: a
+// draft, or a draft that lives on under a new id after a rebase.
+func unfinished(p *store.Proposal) bool {
+	return p.State == store.StateDraft || p.State == store.StateSuperseded && p.SubmittedAt.IsZero()
+}
+
 // readable returns the proposal if the viewer may read it (Get only).
 // Agents may read every proposal that has left the draft state, their
 // own in any state. A foreign draft is reported as not found so its
@@ -524,7 +541,7 @@ func (e *Engine) readable(a auth.Actor, id string) (*store.Proposal, error) {
 		return p, nil
 	}
 	if a.Role == auth.RoleAgent {
-		if p, ok := e.props[id]; ok && store.ValidID(id) && p.State != store.StateDraft {
+		if p, ok := e.props[id]; ok && store.ValidID(id) && !unfinished(p) {
 			return p, nil
 		}
 	}
@@ -684,61 +701,6 @@ func (e *Engine) headConflict(ctx context.Context, p *store.Proposal, head strin
 		}
 	}
 	return true, nil
-}
-
-// Rebase supersedes a stale pending proposal and opens a new draft at
-// HEAD that refers to it. The old approval context does not carry over.
-// A proposal that no longer fits HEAD structurally counts as stale (C-2).
-func (e *Engine) Rebase(a auth.Actor, id string) (api.RebaseResp, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.expireLocked()
-	p, err := e.ownOpen(a, "rebase", id, store.StatePending)
-	if err != nil {
-		return api.RebaseResp{}, err
-	}
-	ctx, cancel := gitCtx()
-	defer cancel()
-	head, err := e.repo.Head(ctx)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	stale, err := e.staleness(ctx, p, head)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	if len(stale) == 0 {
-		return api.RebaseResp{}, newErr(KindConflict, "proposal is not stale; nothing to rebase")
-	}
-	nid, err := store.NewID()
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	np := &store.Proposal{ID: nid, State: store.StateDraft, Topic: p.Topic, Agent: p.Agent, Scope: p.Scope,
-		Base: head, Supersedes: p.ID, Changes: []store.Change{}, CreatedAt: e.now().UTC()}
-	// Capture the old content for the agent before the closed proposal
-	// drops it.
-	od, err := e.detail(ctx, p, head, a)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	if err := e.save(np); err != nil {
-		return api.RebaseResp{}, err
-	}
-	e.props[nid] = np
-	if err := e.commitState(p, func(q *store.Proposal) {
-		q.State = store.StateSuperseded
-		q.SupersededBy = nid
-	}); err != nil {
-		return api.RebaseResp{}, err
-	}
-	od.State, od.SupersededBy, od.Status, od.StaleFiles = p.State, nid, "", nil
-	e.logEvent(a, "rebase", id, "ok", "new="+nid)
-	ns, err := e.summary(ctx, np, head, a)
-	if err != nil {
-		return api.RebaseResp{}, newErr(KindInternal, "%v", err)
-	}
-	return api.RebaseResp{New: ns, Old: od}, nil
 }
 
 var digestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1042,7 +1004,7 @@ func (e *Engine) List(a auth.Actor, filter string, allAgents bool) ([]api.Summar
 	var list []*store.Proposal
 	for _, p := range e.props {
 		if a.Role == auth.RoleAgent && p.Agent != a.Name {
-			if !allAgents || p.State == store.StateDraft {
+			if !allAgents || unfinished(p) {
 				continue
 			}
 		}
@@ -1226,7 +1188,8 @@ func (e *Engine) expireLocked() {
 }
 
 // Recover marks pending proposals whose approval commit is already in
-// HEAD history as applied (crash between commit and state write).
+// HEAD history as applied (crash between commit and state write), and
+// finishes interrupted rebases.
 func (e *Engine) Recover() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1251,7 +1214,7 @@ func (e *Engine) Recover() error {
 		}
 		e.logEvent(system, "recover", p.ID, "ok", "already applied in commit "+c)
 	}
-	return nil
+	return e.finishRebases()
 }
 
 // ReadFile returns a file at HEAD, or as seen through the actor's own

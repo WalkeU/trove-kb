@@ -46,16 +46,22 @@ type Summary struct {
 	AppliedCommit string       `json:"applied_commit,omitempty"`
 	DecidedBy     string       `json:"decided_by,omitempty"`
 	Reason        string       `json:"reason,omitempty"`
-	Status        string       `json:"status,omitempty"` // ready | stale (open proposals only)
+	Status        string       `json:"status,omitempty"` // ready | stale | unresolved (open proposals only)
 	StaleFiles    []string     `json:"stale_files,omitempty"`
-	OverlapCount  int          `json:"overlap_count,omitempty"`
-	Overlaps      []string     `json:"overlaps,omitempty"` // ids, approver only
+	// Unresolved lists the files a rebase left open: redo or drop each one
+	// before the draft can be submitted.
+	Unresolved   []string `json:"unresolved,omitempty"`
+	OverlapCount int      `json:"overlap_count,omitempty"`
+	Overlaps     []string `json:"overlaps,omitempty"` // ids, approver only
 }
 
 // Detail is a summary plus the full change contents.
 type Detail struct {
 	Summary
 	Changes []store.Change `json:"changes"`
+	// UnresolvedFiles is the agent's own old version of the files in
+	// Unresolved. They are not part of the draft.
+	UnresolvedFiles []store.Change `json:"unresolved_files,omitempty"`
 }
 
 // StatusResp is returned by GET /v1/status.
@@ -75,9 +81,14 @@ type BeginReq struct {
 	Base  string   `json:"base,omitempty"` // default: HEAD
 }
 
-// OpEdit is a ChangeReq operation next to store.OpPut and store.OpDelete:
-// replace one piece of text. It is stored as a put of the whole result.
-const OpEdit = "edit"
+// ChangeReq operations next to store.OpPut and store.OpDelete.
+const (
+	// OpEdit replaces one piece of text; it is stored as a put of the result.
+	OpEdit = "edit"
+	// OpDrop takes a file out of the draft: the change made to it, or the
+	// open question a rebase left about it. The knowledge base file stays.
+	OpDrop = "drop"
+)
 
 // ChangeReq changes one file in a server-side draft.
 type ChangeReq struct {
@@ -138,10 +149,38 @@ type RejectReq struct {
 	Reason string `json:"reason"`
 }
 
+// RebaseReq optionally carries the content of a draft whose files are in
+// the agent's mirror, not on the server.
+type RebaseReq struct {
+	Changes []store.Change `json:"changes"`
+}
+
 // RebaseResp holds the new draft and the old proposal (with content, for reference).
 type RebaseResp struct {
 	New Summary `json:"new"`
 	Old Detail  `json:"old"`
+	// Changes is the content of the new draft: the files that were carried
+	// over. Never null (a server without carry-over does not send it).
+	Changes []store.Change `json:"changes"`
+	// Unresolved files were not carried over, see Unresolved.
+	Unresolved []Unresolved `json:"unresolved"`
+	// Applied files need nothing: the knowledge base already holds exactly
+	// the proposed content.
+	Applied []string `json:"applied,omitempty"`
+	Notice  string   `json:"notice"`
+}
+
+// Unresolved is a file the agent has to redo on the current text, or drop.
+type Unresolved struct {
+	Path string `json:"path"`
+	Op   string `json:"op"`
+	Why  string `json:"why"`
+	// Content is the agent's own old version (put), for reference only.
+	Content string `json:"content,omitempty"`
+	// Theirs is what changed in the knowledge base since the old base, Mine
+	// what the agent had changed. Diffs, sanitized like a review.
+	Theirs string `json:"theirs,omitempty"`
+	Mine   string `json:"mine,omitempty"`
 }
 
 // ReviewFile is one file of a review, with a sanitized diff.

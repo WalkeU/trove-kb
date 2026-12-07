@@ -31,7 +31,7 @@
 ### Jóváhagyás többet alkalmaz, mint ami látszott
 - A review sehol nem csonkít: sem a szerver API, sem a `trove review` CLI (sorhossz, fájlméret, útvonal, figyelmeztetés). Minden megváltozott sor teljes hosszában, escape-elve, közvetlenül a stdout-ra írva látszik (hosszú review-t pagerrel olvass). A méretet a beküldési korlát határolja, így amit az approver végiglát, pontosan az, amit a digest lefed és a commit alkalmaz.
 - Az approve a fa-függő szabályokat a bázis és a jelenlegi HEAD fáján is futtatja (fájl/mappa és kis/nagybetűs ütközés, mappa-ikrek is); a commit után a `diff-tree` szerinti változott utaknak pontosan a javaslat útjainak kell lenniük.
-- Az elavultság a szülő-utak, gyerek-utak, kis/nagybetűs fájl- és mappa-ikrek változását is figyeli; ha egy javaslat már nem fér bele a HEAD-be, `stale`-ként jelenik meg és rebase-elhető (nem ragad be).
+- Az elavultság a szülő-utak, gyerek-utak, kis/nagybetűs fájl- és mappa-ikrek változását is figyeli; ha egy javaslat már nem fér bele a HEAD-be, `stale`-ként jelenik meg és rebase-elhető (nem ragad be). A rebase az elavult fájl tartalmát sosem viszi át (ez csendben visszavonná a közben jóváhagyott változást): az új vázlat új digestet és új review-t kap, az át nem vitt fájlok `unresolved` állapotban blokkolják a check-et és a submitot, amíg át nem írod, szerkeszted, törlöd, vagy el nem engeded őket (`drop`).
 
 ### Prompt injection és láthatatlan Unicode
 - A tartalomban blokkolva: vezérlőkarakterek, Unicode tag karakterek (U+E0000-E007F), bidi vezérlők, a variációs szelektor kiegészítő blokk (U+E0100-E01EF, "emoji smuggling"). Figyelmeztetés: egyéb láthatatlan karakterek (zero width, NBSP, U+FE00-FE0F).

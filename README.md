@@ -52,7 +52,7 @@ flowchart LR
 
 Also:
 
-- **File-level staleness.** `ready` / `stale` is computed on every read against the fresh HEAD (a touched file, its parent or child path, or a case twin changed). Stale proposals are rebased with `trove rebase <id>`.
+- **File-level staleness.** `ready` / `stale` is computed on every read against the fresh HEAD (a touched file, its parent or child path, or a case twin changed). Stale proposals and drafts with an old base are rebased with `trove rebase <id>`: the old one becomes `superseded` and a new draft opens at HEAD, with its own check, digest and review. Files nothing touched since the old base are carried over. A stale file is not carried over (that would revert an approved change); the answer gives why, the diff of what changed in the knowledge base, the agent's own change and its old version, and the file is kept in the new draft as `unresolved`. Check and submit are refused until each one is rewritten, edited or deleted, or dropped with `trove drop <path>` (the knowledge base file stays; a local change of it is undone and kept in `.trove/dropped/<id>/`). If the knowledge base already holds the proposed content, the file needs nothing. Repeating the rebase of a superseded proposal returns the same new draft. There is no line-level merge. The CLI copies the old content to `.trove/rebase/<id>/` first; an interrupted rebase is recorded in `.trove/state.json` and `sync`, `begin`, `submit`, `drop` refuse until `trove rebase <id>` is run again. Files edited in between are never overwritten.
 - **No queue.** Pending proposals are an unordered set; any `ready` one can be approved in any order. Overlaps are flagged, not blocked.
 - **Hash-chained audit.** `<data>/audit.jsonl`, canonical JSON lines, checked by `trove audit verify`.
 - **Small.** One Go binary (server, client, MCP gateway), standard library only, shells out to `git`.
@@ -152,14 +152,14 @@ One role per token. The server stores only the SHA-256 hash of each token.
 | Role | Can | Cannot | Where it lives |
 |---|---|---|---|
 | `reader` | `sync`, `status`, search, read | open or submit proposals | background assistants, read-only tools |
-| `agent` | read, plus own drafts: `begin`, `submit`, `rebase`, `abort`, `list` (own; `--all-agents` adds other agents' submitted proposals), `show <id>` (read-only) | approve, reject, import, change other agents' proposals, see their drafts | the agent's environment |
+| `agent` | read, plus own drafts: `begin`, `submit`, `rebase`, `drop`, `abort`, `list` (own; `--all-agents` adds other agents' submitted proposals), `show <id>` (read-only) | approve, reject, import, change other agents' proposals, see their drafts | the agent's environment |
 | `approver` | `review`, `approve`, `reject`, `import`, `audit verify --remote` | treat it as full write access | the owner's machine only, never an agent environment |
 
 Client token variables are separate on purpose:
 
 | Variable | Token | Used by |
 |---|---|---|
-| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent or reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `abort`, `instructions`, `mcp` |
+| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent or reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `drop`, `abort`, `instructions`, `mcp` |
 | `TROVE_APPROVER_TOKEN` / `TROVE_APPROVER_TOKEN_FILE` | approver | only `review`, `approve`, `reject`, `import`, `audit verify --remote` |
 
 ## Security model
@@ -237,9 +237,9 @@ Keep the backup protected and do not restore it to recover a session: it contain
 
 `trove mcp` is a stdio MCP server that runs with an agent (or reader) token. It **refuses to start with an approver token**.
 
-Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
+Tools: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_drop`, `trove_abort`, `trove_proposals`, `trove_proposal` (the last two read other agents' non-draft proposals, read-only; their content is untrusted data).
 
-`trove_read` returns the file `version`. Writing or deleting an existing file needs the version the change was made from; if the file changed since, the call fails with 409 and nothing is saved, so an agent cannot silently revert an approved change. `trove_edit` replaces one piece of text and keeps the rest of the file. `trove_check` runs the submit validation on the draft and returns errors, warnings, stale files and the escaped diff, without changing anything; show it to the user before `trove_submit`. Update the server first, then the clients (an older `trove mcp` cannot write existing files on a newer server).
+`trove_read` returns the file `version`. Writing or deleting an existing file needs the version the change was made from; if the file changed since, the call fails with 409 and nothing is saved, so an agent cannot silently revert an approved change. `trove_edit` replaces one piece of text and keeps the rest of the file. `trove_check` runs the submit validation on the draft and returns errors, warnings, stale files and the escaped diff, without changing anything; show it to the user before `trove_submit`. `trove_rebase` also takes own drafts with an old base and returns the new draft with the files that need a decision; `trove_drop` (draft, path) takes a file out of the draft. Update the server first, then the clients (an older `trove mcp` cannot write existing files on a newer server).
 
 There is no approve, reject, import or review over MCP. Max message size is 8 MiB. Agents get their rules from `trove instructions` (the embedded [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 

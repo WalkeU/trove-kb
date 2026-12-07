@@ -78,3 +78,50 @@ func TestLockExclusive(t *testing.T) {
 	}
 	l2.Release()
 }
+
+// A pending proposal written by v0.2.x loads, and its digest still verifies.
+func TestLoadV02Proposal(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef0123456789abcdef"
+	stored := `{"id":"` + id + `","state":"pending","topic":"t","agent":"agent1","base":"1111111111111111111111111111111111111111",
+ "changes":[{"path":"notes/a.md","op":"put","content":"\u00e9\n"},{"path":"notes/b.md","op":"delete"}],
+ "digest":"672ff8aa5146083e634c892446dab4a97793e3a61db1a6c1aa06c3aac594d296",
+ "created_at":"2026-11-01T10:00:00Z","submitted_at":"2026-11-01T10:05:00Z","updated_at":"2026-11-01T10:05:00Z",
+ "bytes_written":3,"writes":[{"hour":"2026-11-01T10:00:00Z","bytes":3}]}`
+	if err := os.WriteFile(filepath.Join(dir, "proposals", id+".json"), []byte(stored), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.LoadAll(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := all[id]; p == nil || p.State != StatePending || p.Unresolved != nil || ComputeDigest(p) != p.Digest {
+		t.Fatalf("loaded: %+v", p)
+	}
+}
+
+// Once the archive copy is written the proposal is closed, also if the
+// active file cannot be removed (on Windows another program may have it open).
+func TestSaveArchivedButNotRemoved(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Proposal{ID: "0123456789abcdef0123456789abcdef", State: StateAborted, UpdatedAt: time.Now()}
+	// A folder that is not empty cannot be removed.
+	if err := os.MkdirAll(filepath.Join(dir, "proposals", p.ID+".json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.LoadAll(time.Time{})
+	if err != nil || all[p.ID] == nil || all[p.ID].State != StateAborted {
+		t.Fatalf("loaded: %v %+v", err, all[p.ID])
+	}
+}

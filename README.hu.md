@@ -55,7 +55,7 @@ További részletek:
 - **Commit trailerek:** `Trove-Proposal`, `Trove-Digest`, `Trove-Agent`, `Trove-Approver`, `Trove-Topic`. Induláskor a szerver ezekből állítja `applied`-re azt, ami a commit és az állapotírás között szakadt meg.
 - **Javaslat állapotai:** `draft`, `pending`, `applied`, `rejected`, `aborted`, `expired`, `superseded`. A lezárt javaslatból a tartalom törlődik (csak az útvonal, a művelet, a méret és a digest marad); az alkalmazott tartalom a gitben van.
 - **Fájlszintű elavulás** (minden lekéréskor a friss HEAD-hez számolva): `ready` (kész), `stale` (elavult: egy érintett fájl, annak szülő-útja, gyereke vagy kis/nagybetűs ikre változott a bázis óta), átfedés (másik függő javaslat ugyanazt vagy kapcsolódó utat érint). Nincs sor: bármelyik `ready` javaslat bármilyen sorrendben jóváhagyható.
-- **Rebase:** elavult javaslatnál az agent `trove rebase <id>`-t futtat: a régi `superseded` lesz, új vázlat nyílik a friss HEAD-en (`supersedes` hivatkozással), a régi tartalom a `.trove/rebase/<id>/` alá kerül referenciának. A korábbi review nem vihető át.
+- **Rebase:** elavult javaslatnál és régi bázisú saját vázlatnál az agent `trove rebase <id>`-t futtat: a régi `superseded` lesz, új vázlat nyílik a friss HEAD-en (`supersedes` hivatkozással), saját check-kel, digesttel és review-val. A korábbi review nem vihető át. Amit a bázis óta semmi nem érintett, átkerül az új vázlatba. Az elavult fájl nem kerül át (ez visszavonná a közben jóváhagyott változást): a válasz megmondja, miért, mutatja a tudásbázis változását diffben, az agent saját változtatását és a régi verzióját, a fájl pedig `unresolved` állapotban marad az új vázlatban. Check és submit addig megtagadva, amíg mindet újra nem írod, nem szerkeszted, nem törlöd, vagy el nem engeded a `trove drop <útvonal>` paranccsal (a tudásbázis fájlja marad, a helyi módosítást visszavonja és a `.trove/dropped/<id>/` alá menti). Ha a tudásbázis már pontosan a javasolt tartalmat tartalmazza, a fájlnak nem kell semmi. A már átrebase-elt javaslat újra rebase-elése ugyanazt az új vázlatot adja. Sorszintű merge nincs. A kliens a régi tartalmat előbb a `.trove/rebase/<id>/` alá másolja; a megszakadt rebase a `.trove/state.json`-ban van, és a `sync`, `begin`, `submit`, `drop` addig megtagad, amíg újra nem futtatod a `trove rebase <id>`-t. A közben szerkesztett fájlt sosem írja felül.
 - **Kicsi:** egyetlen Go bináris (szerver, kliens, MCP-kapu), csak a standard library, a git műveletekhez a `git` binárist hívja.
 
 ## Gyors kezdés
@@ -153,14 +153,14 @@ Tokenenként egy szerep. A szerver csak a token SHA-256 hashét tárolja.
 | Szerep | Mit tud | Mit nem | Hol legyen |
 |---|---|---|---|
 | `reader` | `sync`, `status`, keresés, olvasás | javaslatot nyitni, beküldeni | háttér-asszisztens, csak olvasó eszköz |
-| `agent` | olvasás, saját vázlat: `begin`, `submit`, `rebase`, `abort`, `list` (saját; `--all-agents` mellett más agentek beküldött javaslatai is), `show <id>` (csak olvasás) | jóváhagyni, elvetni, importálni, más agent javaslatát módosítani, vázlatát látni | az agent környezete |
+| `agent` | olvasás, saját vázlat: `begin`, `submit`, `rebase`, `drop`, `abort`, `list` (saját; `--all-agents` mellett más agentek beküldött javaslatai is), `show <id>` (csak olvasás) | jóváhagyni, elvetni, importálni, más agent javaslatát módosítani, vázlatát látni | az agent környezete |
 | `approver` | `review`, `approve`, `reject`, `import`, `audit verify --remote` | teljes írási jognak számít | csak az owner gépén, agent környezetében soha |
 
 Tokenek a kliensen:
 
 | Változó | Kié | Mely parancsok |
 |---|---|---|
-| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent vagy reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `abort`, `instructions`, `mcp` |
+| `TROVE_TOKEN` / `TROVE_TOKEN_FILE` | agent vagy reader | `sync`, `status`, `begin`, `submit`, `list`, `show`, `rebase`, `drop`, `abort`, `instructions`, `mcp` |
 | `TROVE_APPROVER_TOKEN` / `TROVE_APPROVER_TOKEN_FILE` | approver | csak `review`, `approve`, `reject`, `import`, `audit verify --remote` |
 
 - Az approver parancsok soha nem olvassák a `TROVE_TOKEN`-t, és az URL-t csak `--url`-ből vagy `TROVE_URL`-ből veszik, a tükör `.trove/state.json`-jából soha (azt az agent írhatja).
@@ -260,9 +260,9 @@ A mentést védd; session helyreállításához ne másold vissza, mert a régi 
 
 A `trove mcp` stdio MCP szerver agent (vagy reader) tokennel; **approver tokennel megtagadja az indulást**.
 
-Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
+Eszközök: `trove_search`, `trove_read`, `trove_list`, `trove_status`, `trove_begin`, `trove_write`, `trove_edit`, `trove_delete`, `trove_check`, `trove_submit`, `trove_rebase`, `trove_drop`, `trove_abort`, `trove_proposals`, `trove_proposal` (az utolsó kettő más agentek nem vázlat javaslatait olvassa, csak olvasásra; a tartalom megbízhatatlan adat).
 
-A `trove_read` visszaadja a fájl `version` értékét. Meglévő fájl írásához vagy törléséhez az a verzió kell, amelyből a változtatás készült; ha a fájl azóta változott, a hívás 409-cel elbukik és semmi sem mentődik, így az agent nem állíthat vissza csendben egy jóváhagyott változtatást. A `trove_edit` egyetlen szövegrészt cserél, a fájl többi része marad. A `trove_check` lefuttatja a submit validációját a vázlaton, és visszaadja a hibákat, figyelmeztetéseket, elavult fájlokat és az escape-elt diffet, de semmit nem változtat; a `trove_submit` előtt mutasd meg a usernek. Előbb a szervert frissítsd, aztán a klienseket (a régebbi `trove mcp` új szerveren nem ír meglévő fájlt).
+A `trove_read` visszaadja a fájl `version` értékét. Meglévő fájl írásához vagy törléséhez az a verzió kell, amelyből a változtatás készült; ha a fájl azóta változott, a hívás 409-cel elbukik és semmi sem mentődik, így az agent nem állíthat vissza csendben egy jóváhagyott változtatást. A `trove_edit` egyetlen szövegrészt cserél, a fájl többi része marad. A `trove_check` lefuttatja a submit validációját a vázlaton, és visszaadja a hibákat, figyelmeztetéseket, elavult fájlokat és az escape-elt diffet, de semmit nem változtat; a `trove_submit` előtt mutasd meg a usernek. A `trove_rebase` régi bázisú saját vázlatot is elfogad, és az új vázlatot adja vissza a döntést igénylő fájlokkal; a `trove_drop` (vázlat, útvonal) kivesz egy fájlt a vázlatból. Előbb a szervert frissítsd, aztán a klienseket (a régebbi `trove mcp` új szerveren nem ír meglévő fájlt).
 
 Approve, reject, import és review nincs. Egy üzenet legfeljebb 8 MiB. Az agentek a szabályokat a `trove instructions` paranccsal kapják (beágyazott [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md)).
 

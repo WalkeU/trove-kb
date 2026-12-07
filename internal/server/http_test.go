@@ -166,14 +166,14 @@ func TestHTTPRebaseFlow(t *testing.T) {
 	if _, err := h.e.Approve(owner, other.ID, other.Digest); err != nil {
 		t.Fatal(err)
 	}
-	res, ref, err := client.Rebase(h.agent, ws, mine.ID)
+	res, err := client.Rebase(h.agent, ws, mine.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.New.Supersedes != mine.ID {
 		t.Fatal("missing supersedes")
 	}
-	if b, err := os.ReadFile(filepath.Join(ref, "notes", "alpha.md")); err != nil || !strings.Contains(string(b), "mine") {
+	if b, err := os.ReadFile(filepath.Join(res.Dir, "notes", "alpha.md")); err != nil || !strings.Contains(string(b), "mine") {
 		t.Fatalf("reference copy missing: %v", err)
 	}
 	if b, _ := os.ReadFile(alpha); !strings.Contains(string(b), "theirs") {

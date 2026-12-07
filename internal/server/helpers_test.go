@@ -3,8 +3,11 @@ package server
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
@@ -213,4 +216,31 @@ func (ev *env) state(id string) store.State {
 	ev.e.mu.Lock()
 	defer ev.e.mu.Unlock()
 	return ev.e.props[id].State
+}
+
+func mustUnmarshal(t *testing.T, body string, v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(body), v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removeArchived(t *testing.T, ev *env, id string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(ev.cfg.DataDir, "archive", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pauseScans takes every validation slot, so that requests stop before they
+// look at content, until the returned function is called.
+func (ev *env) pauseScans() (resume func()) {
+	for i := 0; i < cap(ev.e.valSem); i++ {
+		ev.e.valSem <- struct{}{}
+	}
+	return func() {
+		for i := 0; i < cap(ev.e.valSem); i++ {
+			<-ev.e.valSem
+		}
+	}
 }
