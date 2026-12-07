@@ -1,6 +1,7 @@
 # Changelog
 
 [Unreleased]
+- 2026-12-07 - Text that looks like a secret is now refused when a draft is written, and missing frontmatter fields are reported right away
 - 2026-12-07 - A stale draft is now refused on submit with the list of stale files and the next step, the draft is kept
 - 2026-12-07 - Rebase now works on drafts too and carries over the untouched files, only the stale ones have to be redone or dropped (`trove_drop`, `trove drop`)
 - 2026-12-07 - Added a check before submitting (errors, warnings, stale files, overlaps and the diff) without changing anything: `trove_check` and `trove submit --dry-run`
